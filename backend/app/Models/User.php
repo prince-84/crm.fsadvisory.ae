@@ -115,16 +115,56 @@ class User extends Authenticatable
             }
         }
 
-        // Real estate agent baseline fallback: All working sales agents have core view access
+        // Permission hierarchy: Having child/management permissions inherently grants base view permission
+        if ($permission === 'leads.view') {
+            if ($this->hasPermission('leads.view_all') || $this->hasPermission('leads.filter_agent') || $this->hasPermission('leads.assign') || $this->hasPermission('leads.reassign') || $this->hasPermission('leads.export') || $this->hasPermission('leads.import') || $this->hasPermission('lead_pool.view')) {
+                return true;
+            }
+        }
+        if ($permission === 'lead_pool.view') {
+            if ($this->hasPermission('lead_pool.view_all') || $this->hasPermission('lead_pool.assign') || $this->hasPermission('lead_pool.claim') || $this->hasPermission('lead_pool.import') || $this->hasPermission('lead_pool.export')) {
+                return true;
+            }
+        }
+        if ($permission === 'deals.view') {
+            if ($this->hasPermission('deals.create') || $this->hasPermission('deals.edit') || $this->hasPermission('deals.delete') || $this->hasPermission('deals.bulk_delete')) {
+                return true;
+            }
+        }
+        if ($permission === 'owner_data.view') {
+            if ($this->hasPermission('owner_data.create') || $this->hasPermission('owner_data.edit') || $this->hasPermission('owner_data.delete') || $this->hasPermission('owner_data.import') || $this->hasPermission('owner_data.export') || $this->hasPermission('owner_data.claim') || $this->hasPermission('owner_data.assign')) {
+                return true;
+            }
+        }
+        if ($permission === 'queue.view') {
+            if ($this->hasPermission('queue.update_status') || $this->hasPermission('queue.calendar') || $this->hasPermission('queue.bulk_delete')) {
+                return true;
+            }
+        }
+        if ($permission === 'whatsapp.view') {
+            if ($this->hasPermission('whatsapp.send_messages') || $this->hasPermission('whatsapp.send_voice') || $this->hasPermission('whatsapp.manage_channels')) {
+                return true;
+            }
+        }
+
+        // Real estate agent baseline fallback: All working sales agents and staff have core view access
         if ($permission === 'leads.view' || $permission === 'lead_pool.view') {
             $roleLower = strtolower($this->role ?? '');
+            $deptLower = strtolower($this->department ?? '');
             if (
                 str_contains($roleLower, 'agent') ||
                 str_contains($roleLower, 'consultant') ||
                 str_contains($roleLower, 'advisor') ||
                 str_contains($roleLower, 'manager') ||
                 str_contains($roleLower, 'coordinator') ||
-                str_contains($roleLower, 'sales')
+                str_contains($roleLower, 'sales') ||
+                str_contains($roleLower, 'telesales') ||
+                str_contains($roleLower, 'property') ||
+                str_contains($roleLower, 'checking') ||
+                str_contains($deptLower, 'sales') ||
+                str_contains($deptLower, 'marketing') ||
+                str_contains($deptLower, 'commercial') ||
+                ($this->is_active && !empty($this->permissions))
             ) {
                 return true;
             }
@@ -161,15 +201,55 @@ class User extends Authenticatable
             $perms = $this->permissions;
         }
 
+        // Auto-heal permission hierarchy: Sub-permissions inherently grant base view permissions
+        if (in_array('leads.view_all', $perms) || in_array('leads.filter_agent', $perms) || in_array('leads.assign', $perms) || in_array('leads.reassign', $perms) || in_array('leads.export', $perms) || in_array('leads.import', $perms) || in_array('lead_pool.view', $perms)) {
+            if (!in_array('leads.view', $perms)) {
+                $perms[] = 'leads.view';
+            }
+        }
+        if (in_array('lead_pool.view_all', $perms) || in_array('lead_pool.assign', $perms) || in_array('lead_pool.claim', $perms) || in_array('lead_pool.import', $perms) || in_array('lead_pool.export', $perms)) {
+            if (!in_array('lead_pool.view', $perms)) {
+                $perms[] = 'lead_pool.view';
+            }
+        }
+        if (in_array('deals.create', $perms) || in_array('deals.edit', $perms) || in_array('deals.delete', $perms) || in_array('deals.bulk_delete', $perms)) {
+            if (!in_array('deals.view', $perms)) {
+                $perms[] = 'deals.view';
+            }
+        }
+        if (in_array('owner_data.create', $perms) || in_array('owner_data.edit', $perms) || in_array('owner_data.delete', $perms) || in_array('owner_data.import', $perms) || in_array('owner_data.export', $perms) || in_array('owner_data.claim', $perms) || in_array('owner_data.assign', $perms)) {
+            if (!in_array('owner_data.view', $perms)) {
+                $perms[] = 'owner_data.view';
+            }
+        }
+        if (in_array('queue.update_status', $perms) || in_array('queue.calendar', $perms) || in_array('queue.bulk_delete', $perms)) {
+            if (!in_array('queue.view', $perms)) {
+                $perms[] = 'queue.view';
+            }
+        }
+        if (in_array('whatsapp.send_messages', $perms) || in_array('whatsapp.send_voice', $perms) || in_array('whatsapp.manage_channels', $perms)) {
+            if (!in_array('whatsapp.view', $perms)) {
+                $perms[] = 'whatsapp.view';
+            }
+        }
+
         // Real estate baseline guarantee: Always ensure leads.view and lead_pool.view for sales roles
         $roleLower = strtolower($this->role ?? '');
+        $deptLower = strtolower($this->department ?? '');
         if (
             str_contains($roleLower, 'agent') ||
             str_contains($roleLower, 'consultant') ||
             str_contains($roleLower, 'advisor') ||
             str_contains($roleLower, 'manager') ||
             str_contains($roleLower, 'coordinator') ||
-            str_contains($roleLower, 'sales')
+            str_contains($roleLower, 'sales') ||
+            str_contains($roleLower, 'telesales') ||
+            str_contains($roleLower, 'property') ||
+            str_contains($roleLower, 'checking') ||
+            str_contains($deptLower, 'sales') ||
+            str_contains($deptLower, 'marketing') ||
+            str_contains($deptLower, 'commercial') ||
+            ($this->is_active && !empty($this->permissions))
         ) {
             if (!in_array('leads.view', $perms)) {
                 $perms[] = 'leads.view';

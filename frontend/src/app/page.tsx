@@ -1987,7 +1987,7 @@ export default function LeadPoolPage() {
           <Sidebar />
           <div className="flex-1 pl-56 flex flex-col min-w-0">
             <Navbar />
-            <AccessDenied moduleName="Lead Pool & Master Directory" requiredPermission="leads.view" />
+            <AccessDenied moduleName="Inbound Leads Desk" requiredPermission="leads.view" />
           </div>
         </div>
       );

@@ -3099,10 +3099,24 @@ An enterprise-grade, high-density Real Estate CRM built for **FS Advisory (Dubai
       - Integrated a dedicated Category filter dropdown alongside Area, Property Type, and Bedrooms filters.
       - Selecting a category immediately re-filters table records server-side and resets pagination to page 1.
       - The `Reset` button clears the category filter back to `All Categories`.
-    - **Table Columns, Badges & Record Forms**:
-      - Added `category` column to `ALL_OWNER_COLUMNS` and `DEFAULT_OWNER_COLUMN_VISIBILITY`.
-      - Rendered a luxury badge (`💼 Business Executives`) in table rows.
-      - Added category dropdown to Create/Edit modal form and View Details drawer.
+  - **224 — Permission Hierarchy Inheritance, Department Baseline Access & Zero-Lockout Agent Protection (`User.php`, `permissions.ts`, `Sidebar.tsx`, `page.tsx`)**:
+  - **Issue Diagnosed & Root Cause ("Access Restricted: Required Key: leads.view")**:
+    - When logging in with an agent account (e.g. *Muhammad Jawed*), the user was greeted with a blocking red modal: *"Access Restricted: Your current role and profile do not have permission to access Inbound Leads Desk. Required Key: leads.view"*, while the sidebar hid all menu options except Overview.
+    - **Root Cause Analysis**:
+      1. On the user profile, a custom role name (e.g. `"Checking"`) was assigned with only elevated sub-permission `"leads.view_all"` selected, omitting the basic `"leads.view"` key.
+      2. The frontend and backend permission engines previously checked for exact string matches without permission hierarchy inheritance (e.g. possessing `"leads.view_all"`, `"leads.assign"`, or `"lead_pool.view"` did not inherently satisfy `"leads.view"`).
+      3. The fallback sales role regex strictly tested for keywords like `agent`, `consultant`, `advisor`, etc., failing to cover custom-named roles even when the user's department was `"Sales"` or `"Marketing"`.
+  - **Hierarchical Permission Inheritance Engine (`frontend/src/lib/permissions.ts`, `backend/app/Models/User.php`)**:
+    - **Leads Domain**: Possessing any lead viewing or management permission (`leads.view_all`, `leads.filter_agent`, `leads.assign`, `leads.reassign`, `leads.export`, `leads.import`, or `lead_pool.view`) inherently satisfies and grants `leads.view`.
+    - **Lead Pool Domain**: Possessing `lead_pool.view_all`, `lead_pool.assign`, `lead_pool.claim`, `lead_pool.import`, or `lead_pool.export` inherently grants `lead_pool.view`.
+    - **Opportunities Domain**: Possessing `deals.create`, `deals.edit`, `deals.delete`, or `deals.bulk_delete` inherently grants `deals.view`.
+    - **Owner Data Domain**: Possessing `owner_data.create`, `owner_data.edit`, `owner_data.delete`, `owner_data.export`, `owner_data.import`, `owner_data.claim`, or `owner_data.assign` inherently grants `owner_data.view`.
+    - **Sales Queue Domain**: Possessing `queue.update_status`, `queue.calendar`, or `queue.bulk_delete` inherently grants `queue.view`.
+    - **WhatsApp Domain**: Possessing `whatsapp.send_messages`, `whatsapp.send_voice`, or `whatsapp.manage_channels` inherently grants `whatsapp.view`.
+  - **Department & Working Staff Baseline Guarantee**:
+    - Expanded baseline sales access in both frontend and backend to check user department (`department` containing `sales`, `marketing`, `commercial`, or active accounts with assigned permissions).
+    - Unified [`Sidebar.tsx`](file:///d:/FSadvisory-crm/frontend/src/components/Sidebar.tsx) to delegate navigation visibility strictly through [`permissions.ts`](file:///d:/FSadvisory-crm/frontend/src/lib/permissions.ts) centralized logic.
+    - Fixed typo in [`page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/page.tsx) where `AccessDenied` module name previously referenced Lead Pool instead of Inbound Leads Desk.
 
 ## ⚙️ Installation & Running Instructions
 

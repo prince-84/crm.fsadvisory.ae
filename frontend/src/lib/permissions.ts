@@ -95,50 +95,113 @@ export function hasPermission(permissionKey: string): boolean {
   const perms = user.permissions || [];
   if (perms.includes('*')) return true;
 
-  // Real estate sales baseline fallback: All active working agents have core view access
+  // Direct match
+  if (perms.includes(permissionKey)) return true;
+
+  // 1. Permission Hierarchy & Parent Inheritance:
+  // Having child, management, or bulk actions inherently grants base view permission
+  if (permissionKey === 'leads.view') {
+    if (
+      perms.includes('leads.view_all') ||
+      perms.includes('leads.filter_agent') ||
+      perms.includes('leads.assign') ||
+      perms.includes('leads.reassign') ||
+      perms.includes('leads.export') ||
+      perms.includes('leads.import') ||
+      perms.includes('lead_pool.view')
+    ) {
+      return true;
+    }
+  }
+
+  if (permissionKey === 'lead_pool.view') {
+    if (
+      perms.includes('lead_pool.view_all') ||
+      perms.includes('lead_pool.assign') ||
+      perms.includes('lead_pool.claim') ||
+      perms.includes('lead_pool.import') ||
+      perms.includes('lead_pool.export')
+    ) {
+      return true;
+    }
+  }
+
+  if (permissionKey === 'deals.view') {
+    if (
+      perms.includes('deals.create') ||
+      perms.includes('deals.edit') ||
+      perms.includes('deals.delete') ||
+      perms.includes('deals.bulk_delete')
+    ) {
+      return true;
+    }
+  }
+
+  if (permissionKey === 'owner_data.view') {
+    if (
+      perms.includes('owner_data.create') ||
+      perms.includes('owner_data.edit') ||
+      perms.includes('owner_data.delete') ||
+      perms.includes('owner_data.import') ||
+      perms.includes('owner_data.export') ||
+      perms.includes('owner_data.claim') ||
+      perms.includes('owner_data.assign')
+    ) {
+      return true;
+    }
+  }
+
+  if (permissionKey === 'queue.view') {
+    if (
+      perms.includes('queue.update_status') ||
+      perms.includes('queue.calendar') ||
+      perms.includes('queue.bulk_delete')
+    ) {
+      return true;
+    }
+  }
+
+  if (permissionKey === 'whatsapp.view') {
+    if (
+      perms.includes('whatsapp.send_messages') ||
+      perms.includes('whatsapp.send_voice') ||
+      perms.includes('whatsapp.manage_channels')
+    ) {
+      return true;
+    }
+  }
+
+  // 2. Real estate sales baseline fallback: All active working agents and staff have core view access
   if (permissionKey === 'leads.view' || permissionKey === 'lead_pool.view') {
     const roleLower = (user.role || '').toLowerCase();
+    const deptLower = (user.department || '').toLowerCase();
     if (
       roleLower.includes('agent') ||
       roleLower.includes('consultant') ||
       roleLower.includes('advisor') ||
       roleLower.includes('manager') ||
       roleLower.includes('coordinator') ||
-      roleLower.includes('sales')
+      roleLower.includes('sales') ||
+      roleLower.includes('telesales') ||
+      roleLower.includes('property') ||
+      roleLower.includes('checking') ||
+      deptLower.includes('sales') ||
+      deptLower.includes('marketing') ||
+      deptLower.includes('commercial') ||
+      (user.is_active && perms.length > 0)
     ) {
       return true;
     }
   }
 
-  return perms.includes(permissionKey);
+  return false;
 }
 
 /**
  * Check if current user has any of the given permission keys.
  */
 export function hasAnyPermission(permissionKeys: string[]): boolean {
-  const user = getCurrentUser();
-  if (!user) return false;
-  if (isSuperUser(user)) return true;
-  const perms = user.permissions || [];
-  if (perms.includes('*')) return true;
-
-  // Real estate sales baseline fallback
-  if (permissionKeys.includes('leads.view') || permissionKeys.includes('lead_pool.view')) {
-    const roleLower = (user.role || '').toLowerCase();
-    if (
-      roleLower.includes('agent') ||
-      roleLower.includes('consultant') ||
-      roleLower.includes('advisor') ||
-      roleLower.includes('manager') ||
-      roleLower.includes('coordinator') ||
-      roleLower.includes('sales')
-    ) {
-      return true;
-    }
-  }
-
-  return permissionKeys.some((k) => perms.includes(k));
+  return permissionKeys.some((k) => hasPermission(k));
 }
 
 /**
