@@ -3118,6 +3118,44 @@ An enterprise-grade, high-density Real Estate CRM built for **FS Advisory (Dubai
     - Unified [`Sidebar.tsx`](file:///d:/FSadvisory-crm/frontend/src/components/Sidebar.tsx) to delegate navigation visibility strictly through [`permissions.ts`](file:///d:/FSadvisory-crm/frontend/src/lib/permissions.ts) centralized logic.
     - Fixed typo in [`page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/page.tsx) where `AccessDenied` module name previously referenced Lead Pool instead of Inbound Leads Desk.
 
+- **225 — Meta Conversions API (CAPI) Enterprise Integration for Real Estate Lead Intelligence & Ad Optimization (`MetaCapiService.php`, `MetaCapiController.php`, `MetaCapiSetting.php`, `meta_capi_settings` migration, `ContactController.php`, `OpportunityController.php`, `AppointmentController.php`, `settings/page.tsx`)**:
+  - **Feature Purpose & Strategic Business Value**:
+    - Real estate lead generation on Meta (Facebook & Instagram) often suffers from low-quality or junk form submissions because ad algorithms optimize solely for the initial form submission without knowing downstream sales outcomes.
+    - Integrated Meta Conversions API (CAPI) v26.0 linking Dataset ID `4351367071769310` to push real-time CRM conversion milestones back to Meta's machine learning algorithm.
+    - By transmitting offline signals (*Lead Ingestion*, *Qualification*, *Viewing Scheduled*, *Deal Won*), Meta's delivery algorithm automatically shifts ad spend towards verified, high-net-worth property buyers and investors in Dubai, drastically lowering Cost-per-Lead (CPL) and eliminating junk inquiries.
+  - **Database Migration & Schema Architecture**:
+    - Created migration `2026_11_03_150000_create_meta_capi_settings_table.php`:
+      - Created table `meta_capi_settings`: `dataset_id`, `access_token` (encrypted/text), `api_version` (default `v26.0`), `is_enabled` (boolean), `test_event_code` (nullable string), `auto_send_on_lead_create`, `auto_send_on_lead_qualify`, `auto_send_on_appointment`, `auto_send_on_deal_won`, `last_event_sent_at`, `last_event_status`, `last_event_response`, `timestamps`.
+      - Added Meta attribution identifiers to `contacts` table: `meta_lead_id` (indexed for Meta Lead Gen Form ID matching), `fbc` (Facebook Click ID / fbclid), and `fbp` (Browser ID).
+    - Created Eloquent Model [`app/Models/MetaCapiSetting.php`](file:///d:/FSadvisory-crm/backend/app/Models/MetaCapiSetting.php) with singleton `getActive()` loader.
+  - **SHA-256 Privacy Hashing & Resilient Service Engine ([`MetaCapiService.php`](file:///d:/FSadvisory-crm/backend/app/Services/MetaCapiService.php))**:
+    - Implemented strict compliance with Meta CAPI data hashing specifications:
+      - **Email (`em`)**: Lowercased, stripped of whitespace, and encrypted via `hash('sha256', $cleanEmail)`. Automatically suppresses synthetic placeholder emails (`@fsadvisory-lead.ae`).
+      - **Phone (`ph`)**: Stripped of non-digits, auto-formatted to international E.164 (handling UAE `05...` -> `9715...`), and encrypted via `hash('sha256', $cleanPhone)`.
+      - **Name (`fn`, `ln`)**: Split and encrypted into SHA-256 hashes.
+      - **Lead ID (`lead_id`)**: Transmitted raw (unhashed) as mandated by Meta for Lead Gen ad attribution.
+      - **Action Source**: Transmitted as `'system_generated'` with custom source `'crm'`.
+    - **Safe & Non-Blocking Design**:
+      - All outbound API requests to `https://graph.facebook.com/v26.0/{dataset_id}/events` are wrapped in try-catch blocks with timeouts and error logging.
+      - Any failure, timeout, or invalid token will **NEVER** crash, block, or delay lead creation, deal progression, or agent workflows.
+  - **Automated CRM Lifecycle Event Triggers**:
+    - **1. New Lead Ingestion (`Lead`)** ([`ContactController.php`](file:///d:/FSadvisory-crm/backend/app/Http/Controllers/Api/ContactController.php)): Triggered upon inbound lead creation from portals, Meta lead forms, or webhooks. Accepts `meta_lead_id`, `fbc`, `fbp`, and `lead_id` aliases.
+    - **2. Lead Qualified / Opportunity Created (`QualifiedLead`)** ([`OpportunityController.php`](file:///d:/FSadvisory-crm/backend/app/Http/Controllers/Api/OpportunityController.php)): Triggered when an advisor qualifies client requirements, setting property budget and target communities.
+    - **3. Viewing / Meeting Scheduled (`Schedule`)** ([`AppointmentController.php`](file:///d:/FSadvisory-crm/backend/app/Http/Controllers/Api/AppointmentController.php) & [`OpportunityController.php`](file:///d:/FSadvisory-crm/backend/app/Http/Controllers/Api/OpportunityController.php)): Triggered when an appointment is booked on the CRM calendar or deal stage transitions to `meeting` / `sales_in_progress`.
+    - **4. Opportunity Closed Won (`Purchase`)** ([`OpportunityController.php`](file:///d:/FSadvisory-crm/backend/app/Http/Controllers/Api/OpportunityController.php)): Triggered when a deal reaches `closed` / `closed_won`, transmitting property transaction value and currency `AED`.
+  - **REST API Endpoints ([`MetaCapiController.php`](file:///d:/FSadvisory-crm/backend/app/Http/Controllers/Api/MetaCapiController.php), [`routes/api.php`](file:///d:/FSadvisory-crm/backend/routes/api.php))**:
+    - `GET /api/settings/meta-capi`: Retrieves active dataset credentials, triggers configuration, and audit health.
+    - `POST /api/settings/meta-capi`: Validates and persists configuration updates to the database.
+    - `POST /api/settings/meta-capi/test`: Sends instant diagnostic test payload to Meta Events Manager and returns live status (`fbtrace_id`).
+  - **Executive Frontend Settings UI ([`frontend/src/app/settings/page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/settings/page.tsx))**:
+    - **Master Catalog Hub Card**: Added `"Meta Conversions API (CAPI)"` card with live active status badge and direct navigation.
+    - **Dedicated Management Desk (`?module=meta_capi`)**:
+      - Live connection pill displaying Dataset ID `4351367071769310` and real-time pulse indicator.
+      - Form inputs for Dataset ID, API Version (`v26.0`), and Access Token with Show/Hide toggle.
+      - Master Enable/Disable switch and granular toggles for all 4 lifecycle conversion events.
+      - **Live Diagnostic Test Console**: Allows administrators to input optional `test_event_code` from Meta Events Manager, click **"Send Test Event to Meta"**, and receive immediate visual confirmation displaying `HTTP 200 Accepted`, `Events Received: 1`, and trace ID.
+      - **Audit Status & Health**: Live timestamp of last event dispatched and expandable payload audit panel.
+
 ## ⚙️ Installation & Running Instructions
 
 ### 1. Database (MySQL RDBMS)
@@ -3194,6 +3232,7 @@ FSadvisory-crm/
 │   │   │   │   ├── WhatsAppController.php         # WhatsApp Web Suite & Sync
 │   │   │   │   ├── CallRecordingController.php    # 3CX PBX Telephony Integration
 │   │   │   │   ├── EmailSettingsController.php    # Dynamic SMTP Settings & Verification
+│   │   │   │   ├── MetaCapiController.php         # Meta Conversions API (CAPI) Controller
 │   │   │   │   ├── AppointmentController.php      # Appointments & Client Viewings Engine
 │   │   │   │   ├── TableColumnSettingController.php # Global Cross-Browser Column Persistence
 │   │   │   │   └── ...
@@ -3203,11 +3242,13 @@ FSadvisory-crm/
 │   │   │   └── OpportunityEmailMailable.php   # Branded Luxury Mailable with Attachments
 │   │   ├── Models/
 │   │   │   ├── EmailSetting.php               # Dynamic SMTP Configuration Singleton
+│   │   │   ├── MetaCapiSetting.php            # Meta CAPI Configuration Singleton Model
 │   │   │   ├── Appointment.php                # Client Appointment & Viewing Model
 │   │   │   ├── TableColumnSetting.php         # Cross-Browser Column Layout Model
 │   │   │   └── ...
 │   │   └── Services/
-│   │       └── LeadDistributionService.php    # Auto-Distribution Logic & Rotation
+│   │       ├── LeadDistributionService.php    # Auto-Distribution Logic & Rotation
+│   │       └── MetaCapiService.php            # Meta Conversions API Privacy Hashing & Dispatcher
 │   ├── config/cors.php                        # CORS configuration for Vercel
 │   ├── database/migrations/                   # MySQL schema migrations
 │   ├── resources/views/emails/

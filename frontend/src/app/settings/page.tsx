@@ -154,6 +154,26 @@ function SettingsContent() {
   const [testingEmail, setTestingEmail] = useState(false);
   const [testEmailFeedback, setTestEmailFeedback] = useState<{ success: boolean; message: string } | null>(null);
 
+  // 9. Meta Conversions API (CAPI) State
+  const [metaCapiSettings, setMetaCapiSettings] = useState<any>({
+    dataset_id: '4351367071769310',
+    access_token: '',
+    api_version: 'v26.0',
+    is_enabled: true,
+    test_event_code: '',
+    auto_send_on_lead_create: true,
+    auto_send_on_lead_qualify: true,
+    auto_send_on_appointment: true,
+    auto_send_on_deal_won: true,
+    last_event_sent_at: null,
+    last_event_status: null,
+    last_event_response: null,
+  });
+  const [showMetaToken, setShowMetaToken] = useState(false);
+  const [savingMetaCapi, setSavingMetaCapi] = useState(false);
+  const [testingMetaCapi, setTestingMetaCapi] = useState(false);
+  const [testMetaFeedback, setTestMetaFeedback] = useState<{ success: boolean; message: string; fbtrace_id?: string; events_received?: number } | null>(null);
+
   const fetchDistLogs = async (page = 1, perPage = distLogsPerPage) => {
     try {
       setLoadingLogs(true);
@@ -175,7 +195,7 @@ function SettingsContent() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [sData, pData, lsData, devData, projData, propData, commData, oppTypesData, uData, distData, emailData] = await Promise.all([
+      const [sData, pData, lsData, devData, projData, propData, commData, oppTypesData, uData, distData, emailData, metaData] = await Promise.all([
         fetchApi('/settings'),
         fetchApi('/portals'),
         fetchApi('/lead-sources'),
@@ -187,6 +207,7 @@ function SettingsContent() {
         fetchApi('/users'),
         fetchApi('/distribution/settings').catch(() => null),
         fetchApi('/settings/email').catch(() => null),
+        fetchApi('/settings/meta-capi').catch(() => null),
       ]);
       setSettings(sData);
       setPortals(pData || []);
@@ -213,6 +234,10 @@ function SettingsContent() {
 
       if (emailData && emailData.success && emailData.settings) {
         setEmailSettings(emailData.settings);
+      }
+
+      if (metaData && metaData.success && metaData.settings) {
+        setMetaCapiSettings(metaData.settings);
       }
 
       setLoading(false);
@@ -279,6 +304,80 @@ function SettingsContent() {
       Swal.fire('SMTP Error', errMsg, 'error');
     } finally {
       setTestingEmail(false);
+    }
+  };
+
+  const handleSaveMetaCapiSettings = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!metaCapiSettings.dataset_id?.trim() || !metaCapiSettings.access_token?.trim()) {
+      Swal.fire('Missing Parameters', 'Dataset ID and Access Token are required.', 'warning');
+      return;
+    }
+    setSavingMetaCapi(true);
+    setTestMetaFeedback(null);
+    try {
+      const res = await fetchApi('/settings/meta-capi', {
+        method: 'POST',
+        body: JSON.stringify(metaCapiSettings),
+      });
+      if (res && res.success) {
+        setMetaCapiSettings(res.settings);
+        Swal.fire({
+          icon: 'success',
+          title: 'Meta CAPI Configured!',
+          text: 'Conversions API dataset credentials and event triggers saved.',
+          timer: 2000,
+          showConfirmButton: false,
+        });
+      }
+    } catch (err: any) {
+      Swal.fire('Error', err.message || 'Failed to save Meta CAPI settings', 'error');
+    } finally {
+      setSavingMetaCapi(false);
+    }
+  };
+
+  const handleSendMetaTestEvent = async () => {
+    setTestingMetaCapi(true);
+    setTestMetaFeedback(null);
+    try {
+      const res = await fetchApi('/settings/meta-capi/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          test_event_code: metaCapiSettings.test_event_code?.trim() || null,
+        }),
+      });
+      if (res && res.success) {
+        const trace = res.result?.data?.fbtrace_id || res.result?.fbtrace_id;
+        const count = res.result?.data?.events_received || 1;
+        setTestMetaFeedback({
+          success: true,
+          message: 'Signal successfully accepted by Meta Events Manager!',
+          fbtrace_id: trace,
+          events_received: count,
+        });
+        if (res.settings) setMetaCapiSettings(res.settings);
+        Swal.fire({
+          icon: 'success',
+          title: 'Meta Signal Dispatched!',
+          html: `<div style="text-align:left; font-size:12px;">
+            <p><strong>Status:</strong> HTTP 200 Accepted</p>
+            <p><strong>Events Received:</strong> ${count}</p>
+            ${trace ? `<p><strong>FB Trace ID:</strong> <code>${trace}</code></p>` : ''}
+          </div>`,
+          confirmButtonColor: '#081428',
+        });
+      } else {
+        const errMsg = res?.message || 'Meta API returned an error response';
+        setTestMetaFeedback({ success: false, message: errMsg });
+        Swal.fire('Meta Signal Failed', errMsg, 'error');
+      }
+    } catch (err: any) {
+      const errMsg = err.message || 'Network / Server Error communicating with Meta';
+      setTestMetaFeedback({ success: false, message: errMsg });
+      Swal.fire('Meta Connection Error', errMsg, 'error');
+    } finally {
+      setTestingMetaCapi(false);
     }
   };
 
@@ -1065,6 +1164,14 @@ function SettingsContent() {
                     description: 'Corporate SMTP relay (@fsadvisory.ae), SSL/TLS ports, credentials and instant connection tester.',
                     badge: 'Email',
                   },
+                  {
+                    id: 'meta_capi',
+                    title: 'Meta Conversions API (CAPI)',
+                    count: metaCapiSettings?.is_enabled ? 'Active (Live)' : 'Disabled',
+                    icon: Zap,
+                    description: 'Dataset ID 4351367071769310 sync to push offline CRM milestones (Leads, Qualified, Viewings, Deals Won) to Meta Ads.',
+                    badge: 'Meta CAPI',
+                  },
                 ].map((card) => {
                   const Icon = card.icon;
 
@@ -1138,6 +1245,7 @@ function SettingsContent() {
                         {selectedModule === 'sla' && '⏱️ SLA Response & Escalation Governance'}
                         {selectedModule === 'distribution' && '⚡ Lead Distribution & Dynamic Auto-Assignment'}
                         {selectedModule === 'email' && '✉️ Corporate Email & SMTP Server Configuration'}
+                        {selectedModule === 'meta_capi' && '⚡ Meta Conversions API (CAPI) Integration'}
                       </span>
                     </h2>
                   </div>
@@ -1162,6 +1270,7 @@ function SettingsContent() {
                     <option value="sla">⏱️ SLA Governance</option>
                     <option value="distribution">⚡ Lead Distribution & Automation</option>
                     <option value="email">✉️ Email & SMTP Server</option>
+                    <option value="meta_capi">⚡ Meta Conversions API (CAPI)</option>
                   </select>
                 </div>
               </div>
@@ -3074,6 +3183,391 @@ function SettingsContent() {
                         </li>
                         <li>
                           <strong className="text-white">Dedicated Inboxes:</strong> Clients reply straight to the assigned property advisor's personal mailbox.
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {/* TAB 9: META CONVERSIONS API (CAPI) CONFIGURATION */}
+            {activeTab === 'meta_capi' && (
+              <div className="space-y-6 animate-in fade-in duration-150">
+                {/* Header Banner */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 border border-[#E8E4DC] rounded-xl shadow-2xs">
+                  <div>
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#081428] text-[#C9A84C] tracking-wider uppercase font-mono">
+                        Meta Graph API
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500 font-mono">
+                        Dataset: {metaCapiSettings.dataset_id || '4351367071769310'}
+                      </span>
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
+                        metaCapiSettings.is_enabled ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${metaCapiSettings.is_enabled ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
+                        {metaCapiSettings.is_enabled ? 'Active Engine' : 'Paused'}
+                      </span>
+                    </div>
+                    <h3 className="font-heading font-bold text-xl text-[#081428]">
+                      Meta Conversions API (CAPI) Integration
+                    </h3>
+                    <p className="text-xs text-[#6E6E6E] mt-0.5 max-w-2xl">
+                      Live connection to Meta Events Manager. Automatically transmits CRM offline milestones (Lead Ingestion, Qualification, Viewings, Deals Closed) using SHA-256 hashing to optimize Facebook & Instagram ad algorithms and eliminate junk leads.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveMetaCapiSettings}
+                      disabled={savingMetaCapi}
+                      className="px-5 py-2.5 bg-[#081428] hover:bg-[#122444] text-[#C8A147] font-bold text-xs rounded-lg shadow-xs transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-4 h-4 text-[#C8A147]" />
+                      <span>{savingMetaCapi ? 'Saving...' : 'Save Meta Configuration'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Main Settings Grid */}
+                <form onSubmit={handleSaveMetaCapiSettings} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                  {/* Left Column (2 Cols): Credentials & Event Triggers */}
+                  <div className="lg:col-span-2 space-y-6">
+                    {/* Credentials Card */}
+                    <div className="bg-white border border-[#E8E4DC] rounded-xl p-6 shadow-2xs space-y-5">
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                        <div className="flex items-center gap-2">
+                          <Zap className="w-5 h-5 text-[#C9A84C]" />
+                          <h4 className="font-heading font-bold text-base text-[#081428]">
+                            Dataset Credentials & Graph API
+                          </h4>
+                        </div>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(metaCapiSettings.is_enabled)}
+                            onChange={(e) => setMetaCapiSettings({ ...metaCapiSettings, is_enabled: e.target.checked })}
+                            className="rounded text-[#081428] focus:ring-[#C9A84C] h-4 w-4"
+                          />
+                          <span className="text-xs font-bold text-slate-700">CAPI Enabled</span>
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                            Meta Dataset / Pixel ID <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={metaCapiSettings.dataset_id || ''}
+                            onChange={(e) => setMetaCapiSettings({ ...metaCapiSettings, dataset_id: e.target.value })}
+                            placeholder="4351367071769310"
+                            className="w-full p-2.5 bg-[#FAF8F5] border border-[#E8E4DC] rounded-lg text-xs font-mono font-semibold text-[#081428] focus:outline-none focus:ring-2 focus:ring-[#C9A84C]"
+                          />
+                          <span className="text-[10px] text-slate-400 mt-1 block">Meta Events Manager Dataset ID</span>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                            Graph API Version
+                          </label>
+                          <input
+                            type="text"
+                            value={metaCapiSettings.api_version || 'v26.0'}
+                            onChange={(e) => setMetaCapiSettings({ ...metaCapiSettings, api_version: e.target.value })}
+                            placeholder="v26.0"
+                            className="w-full p-2.5 bg-[#FAF8F5] border border-[#E8E4DC] rounded-lg text-xs font-mono font-semibold text-[#081428] focus:outline-none focus:ring-2 focus:ring-[#C9A84C]"
+                          />
+                          <span className="text-[10px] text-slate-400 mt-1 block">Meta Graph API version (v26.0 recommended)</span>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="text-xs font-bold text-slate-700">
+                            Permanent Access Token <span className="text-rose-500">*</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setShowMetaToken(!showMetaToken)}
+                            className="text-[11px] font-bold text-[#C9A84C] hover:text-[#081428] flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            {showMetaToken ? (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5" />
+                                <span>Hide Token</span>
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Show Token</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <textarea
+                          rows={3}
+                          required
+                          value={metaCapiSettings.access_token || ''}
+                          onChange={(e) => setMetaCapiSettings({ ...metaCapiSettings, access_token: e.target.value })}
+                          placeholder="EAAPaPUEoF3oBS..."
+                          className={`w-full p-2.5 bg-[#FAF8F5] border border-[#E8E4DC] rounded-lg text-xs font-mono text-[#081428] focus:outline-none focus:ring-2 focus:ring-[#C9A84C] resize-none ${
+                            !showMetaToken ? 'font-mono' : ''
+                          }`}
+                        />
+                        <span className="text-[10px] text-slate-400 mt-1 block">
+                          System User Access Token with <code>ads_management</code> and <code>business_management</code> scopes.
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Conversion Event Triggers Card */}
+                    <div className="bg-white border border-[#E8E4DC] rounded-xl p-6 shadow-2xs space-y-4">
+                      <div className="border-b border-slate-100 pb-3">
+                        <h4 className="font-heading font-bold text-base text-[#081428]">
+                          CRM Conversion Milestones & Automated Triggers
+                        </h4>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Configure which lifecycle events trigger instant signals to Meta's machine learning algorithm.
+                        </p>
+                      </div>
+
+                      <div className="space-y-3 pt-1">
+                        {/* 1. Lead */}
+                        <div className="p-3.5 bg-[#FAF8F5] border border-[#E8E4DC] rounded-lg flex items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 bg-[#081428] text-[#C9A84C] font-mono text-[10px] font-bold rounded">
+                                Event: Lead
+                              </span>
+                              <span className="text-xs font-bold text-[#081428]">New Lead Ingested</span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 leading-relaxed">
+                              Dispatched whenever a new lead arrives via Portal, Meta Lead Form, Website, or Webhook.
+                            </p>
+                          </div>
+                          <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(metaCapiSettings.auto_send_on_lead_create)}
+                              onChange={(e) => setMetaCapiSettings({ ...metaCapiSettings, auto_send_on_lead_create: e.target.checked })}
+                              className="rounded text-[#081428] focus:ring-[#C9A84C] h-4 w-4"
+                            />
+                          </label>
+                        </div>
+
+                        {/* 2. QualifiedLead */}
+                        <div className="p-3.5 bg-[#FAF8F5] border border-[#E8E4DC] rounded-lg flex items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 bg-amber-500 text-white font-mono text-[10px] font-bold rounded">
+                                Event: QualifiedLead
+                              </span>
+                              <span className="text-xs font-bold text-[#081428]">Lead Qualified / Opportunity Created</span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 leading-relaxed">
+                              Dispatched when an advisor qualifies the lead and establishes budget, location, and purchase timeline.
+                            </p>
+                          </div>
+                          <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(metaCapiSettings.auto_send_on_lead_qualify)}
+                              onChange={(e) => setMetaCapiSettings({ ...metaCapiSettings, auto_send_on_lead_qualify: e.target.checked })}
+                              className="rounded text-[#081428] focus:ring-[#C9A84C] h-4 w-4"
+                            />
+                          </label>
+                        </div>
+
+                        {/* 3. Schedule */}
+                        <div className="p-3.5 bg-[#FAF8F5] border border-[#E8E4DC] rounded-lg flex items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 bg-blue-600 text-white font-mono text-[10px] font-bold rounded">
+                                Event: Schedule
+                              </span>
+                              <span className="text-xs font-bold text-[#081428]">Property Viewing / Meeting Booked</span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 leading-relaxed">
+                              Dispatched when an advisor schedules a face-to-face meeting, site visit, or developer presentation on the calendar.
+                            </p>
+                          </div>
+                          <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(metaCapiSettings.auto_send_on_appointment)}
+                              onChange={(e) => setMetaCapiSettings({ ...metaCapiSettings, auto_send_on_appointment: e.target.checked })}
+                              className="rounded text-[#081428] focus:ring-[#C9A84C] h-4 w-4"
+                            />
+                          </label>
+                        </div>
+
+                        {/* 4. Purchase */}
+                        <div className="p-3.5 bg-[#FAF8F5] border border-[#E8E4DC] rounded-lg flex items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 bg-emerald-600 text-white font-mono text-[10px] font-bold rounded">
+                                Event: Purchase (Won)
+                              </span>
+                              <span className="text-xs font-bold text-[#081428]">Opportunity Closed Won</span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 leading-relaxed">
+                              Dispatched when the deal closes, transmitting property transaction value in AED for maximum value optimization.
+                            </p>
+                          </div>
+                          <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(metaCapiSettings.auto_send_on_deal_won)}
+                              onChange={(e) => setMetaCapiSettings({ ...metaCapiSettings, auto_send_on_deal_won: e.target.checked })}
+                              className="rounded text-[#081428] focus:ring-[#C9A84C] h-4 w-4"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right Column (1 Col): Live Diagnostics & Test Console */}
+                  <div className="space-y-6">
+                    {/* Live Test Console Card */}
+                    <div className="bg-white border border-[#E8E4DC] rounded-xl p-6 shadow-2xs space-y-4">
+                      <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+                        <Send className="w-5 h-5 text-[#C9A84C]" />
+                        <h4 className="font-heading font-bold text-base text-[#081428]">
+                          Live Signal Diagnostic
+                        </h4>
+                      </div>
+
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        Send an instant test payload to Meta Events Manager to verify credentials and verify connectivity.
+                      </p>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Test Event Code <span className="text-slate-400 font-normal">(Optional)</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={metaCapiSettings.test_event_code || ''}
+                          onChange={(e) => setMetaCapiSettings({ ...metaCapiSettings, test_event_code: e.target.value })}
+                          placeholder="e.g. TEST12345"
+                          className="w-full p-2.5 bg-[#FAF8F5] border border-[#E8E4DC] rounded-lg text-xs font-mono font-semibold text-[#081428] focus:outline-none focus:ring-2 focus:ring-[#C9A84C]"
+                        />
+                        <span className="text-[10px] text-slate-400 mt-1 block">
+                          From Meta Events Manager &gt; Test Events tab.
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleSendMetaTestEvent}
+                        disabled={testingMetaCapi}
+                        className="w-full py-2.5 bg-[#081428] hover:bg-[#122444] text-[#C9A84C] font-bold text-xs rounded-lg transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        {testingMetaCapi ? (
+                          <>
+                            <RefreshCw className="w-4 h-4 animate-spin text-[#C9A84C]" />
+                            <span>Dispatching to Meta...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Send className="w-4 h-4 text-[#C9A84C]" />
+                            <span>Send Test Event to Meta</span>
+                          </>
+                        )}
+                      </button>
+
+                      {testMetaFeedback && (
+                        <div
+                          className={`p-3 rounded-lg text-xs border animate-in fade-in duration-200 ${
+                            testMetaFeedback.success
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-rose-50 border-rose-200 text-rose-800'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2">
+                            {testMetaFeedback.success ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                            ) : (
+                              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            )}
+                            <div className="space-y-1">
+                              <span className="font-bold">
+                                {testMetaFeedback.success ? 'Meta Handshake Successful' : 'Transmission Failed'}
+                              </span>
+                              <p className="text-[11px] leading-relaxed break-words">
+                                {testMetaFeedback.message}
+                              </p>
+                              {testMetaFeedback.fbtrace_id && (
+                                <p className="text-[10px] font-mono text-emerald-700">
+                                  Trace ID: {testMetaFeedback.fbtrace_id}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Audit & Connection Health */}
+                    <div className="bg-white border border-[#E8E4DC] rounded-xl p-5 shadow-2xs space-y-3">
+                      <div className="flex items-center gap-2 text-xs font-bold text-[#081428] uppercase tracking-wider">
+                        <Clock className="w-4 h-4 text-[#C9A84C]" />
+                        <span>Audit & Connection Status</span>
+                      </div>
+
+                      <div className="space-y-2 text-xs">
+                        <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                          <span className="text-slate-500">Last Event Sent:</span>
+                          <span className="font-mono font-semibold text-[#081428]">
+                            {metaCapiSettings.last_event_sent_at
+                              ? new Date(metaCapiSettings.last_event_sent_at).toLocaleString()
+                              : 'Never'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                          <span className="text-slate-500">Last Signal Status:</span>
+                          <span className="font-bold text-emerald-700">
+                            {metaCapiSettings.last_event_status || 'Ready for Dispatch'}
+                          </span>
+                        </div>
+
+                        {metaCapiSettings.last_event_response && (
+                          <div className="pt-1">
+                            <span className="text-[10px] text-slate-400 block mb-1">Last Response Payload:</span>
+                            <pre className="p-2 bg-slate-50 border border-slate-200 rounded text-[10px] font-mono text-slate-700 overflow-x-auto max-h-24">
+                              {metaCapiSettings.last_event_response}
+                            </pre>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* How It Works Explainer Card */}
+                    <div className="bg-[#081428] text-white rounded-xl p-5 shadow-sm space-y-3">
+                      <div className="flex items-center gap-2 text-[#C9A84C] text-xs font-bold uppercase tracking-wider">
+                        <Lock className="w-4 h-4" />
+                        <span>Meta AI Optimization Policy</span>
+                      </div>
+                      <h5 className="font-heading font-bold text-sm text-white">
+                        Eliminate Low-Quality Inquiries
+                      </h5>
+                      <ul className="text-xs text-slate-300 space-y-2 leading-relaxed list-disc list-inside">
+                        <li>
+                          <strong className="text-white">SHA-256 Privacy Hashing:</strong> Email and Phone numbers are strictly encrypted before leaving our servers.
+                        </li>
+                        <li>
+                          <strong className="text-white">Algorithm Feedback:</strong> Transmitting Qualified & Won signals teaches Meta's ad algorithm to locate genuine luxury buyers in Dubai.
+                        </li>
+                        <li>
+                          <strong className="text-white">Non-Blocking:</strong> Conversion calls execute in background jobs and never slow down advisors or lead forms.
                         </li>
                       </ul>
                     </div>

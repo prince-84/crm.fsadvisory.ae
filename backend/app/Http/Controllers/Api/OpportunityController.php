@@ -324,6 +324,11 @@ class OpportunityController extends Controller
             'description' => "Created new {$oppType} opportunity" . ($ownerRecord ? " from Owner Data ({$ownerRecord->building_name})" : "") . ". Initial temperature set to " . strtoupper($validated['temperature'] ?? 'hot') . ".",
         ]);
 
+        // Dispatch Meta Conversions API (CAPI) QualifiedLead event safely
+        try {
+            \App\Services\MetaCapiService::sendLeadQualified($contact, $opportunity);
+        } catch (\Throwable $e) {}
+
         return response()->json($opportunity->load(['contact', 'buyerQualification', 'sellerQualification']), 201);
     }
 
@@ -551,6 +556,18 @@ class OpportunityController extends Controller
             'type' => 'status_change',
             'description' => "Opportunity stage updated to " . strtoupper(str_replace('_', ' ', $stage)) . ".",
         ]);
+
+        // Dispatch Meta Conversions API (CAPI) stage transition event safely
+        try {
+            $contact = $opportunity->contact;
+            if ($contact) {
+                if ($stage === 'meeting' || $stage === 'sales_in_progress') {
+                    \App\Services\MetaCapiService::sendMeetingScheduled($contact, null, $opportunity);
+                } elseif ($stage === 'closed' || $stage === 'closed_won') {
+                    \App\Services\MetaCapiService::sendDealWon($contact, $opportunity);
+                }
+            }
+        } catch (\Throwable $e) {}
 
         return response()->json([
             'success' => true,

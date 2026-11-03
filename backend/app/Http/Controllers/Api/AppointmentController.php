@@ -141,6 +141,12 @@ class AppointmentController extends Controller
                     'type' => 'note',
                     'description' => "📅 Appointment Scheduled: [{$categoryLabel}] {$appointment->title} on {$appointment->appointment_date->format('Y-m-d')} at {$appointment->start_time}" . ($appointment->location ? " ({$appointment->location})" : ""),
                 ]);
+
+                // Dispatch Meta Conversions API (CAPI) Schedule event safely
+                $contact = $appointment->contact ?: Contact::find($appointment->contact_id);
+                if ($contact) {
+                    \App\Services\MetaCapiService::sendMeetingScheduled($contact, $appointment);
+                }
             } catch (\Exception $e) {
                 // Do not block appointment creation if activity log fails
             }

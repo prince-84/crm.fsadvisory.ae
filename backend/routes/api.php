@@ -24,6 +24,7 @@ use App\Http\Controllers\Api\EmailSettingsController;
 use App\Http\Controllers\Api\AppointmentController;
 use App\Http\Controllers\Api\DepartmentController;
 use App\Http\Controllers\Api\TableColumnSettingController;
+use App\Http\Controllers\Api\MetaCapiController;
 
 // Public Auth routes
 Route::post('/auth/login', [AuthController::class, 'login']);
@@ -177,6 +178,11 @@ Route::middleware(['crm.auth'])->group(function () {
     Route::get('/settings/email', [EmailSettingsController::class, 'getEmailSettings']);
     Route::post('/settings/email', [EmailSettingsController::class, 'saveEmailSettings']);
     Route::post('/settings/email/test', [EmailSettingsController::class, 'sendTestEmail']);
+
+    // Meta Conversions API (CAPI) Settings
+    Route::get('/settings/meta-capi', [MetaCapiController::class, 'getSettings']);
+    Route::post('/settings/meta-capi', [MetaCapiController::class, 'updateSettings']);
+    Route::post('/settings/meta-capi/test', [MetaCapiController::class, 'sendTestEvent']);
 
     // Lead Sources & Sub-Sources CRUD
     Route::get('/lead-sources', [LeadSourceController::class, 'index']);

@@ -1000,6 +1000,11 @@ class ContactController extends Controller
             'utm_content' => 'nullable|string|max:255',
             'landing_page_url' => 'nullable|string|max:2048',
             'campaign_url' => 'nullable|string|max:2048',
+            'meta_lead_id' => 'nullable|string|max:100',
+            'lead_id' => 'nullable|string|max:100',
+            'fbc' => 'nullable|string|max:255',
+            'fbclid' => 'nullable|string|max:255',
+            'fbp' => 'nullable|string|max:255',
             'state' => 'nullable|string|max:50',
             // Opportunity & Qualification fields (optional on create)
             'opportunity_type' => 'nullable|string|max:50',
@@ -1100,12 +1105,20 @@ class ContactController extends Controller
             'utm_campaign' => $validated['utm_campaign'] ?? null,
             'utm_term' => $validated['utm_term'] ?? null,
             'utm_content' => $validated['utm_content'] ?? null,
+            'meta_lead_id' => $validated['meta_lead_id'] ?? ($validated['lead_id'] ?? ($request->input('meta_lead_id') ?: ($request->input('lead_id') ?: null))),
+            'fbc' => $validated['fbc'] ?? ($validated['fbclid'] ?? ($request->input('fbc') ?: ($request->input('fbclid') ?: null))),
+            'fbp' => $validated['fbp'] ?? ($request->input('fbp') ?: null),
             'landing_page_url' => $validated['landing_page_url'] ?? ($validated['campaign_url'] ?? null),
             'is_imported' => false,
             'state' => $validated['state'],
         ];
 
         $contact = Contact::create($contactData);
+
+        // Dispatch Meta Conversions API (CAPI) event safely (never blocks lead creation)
+        try {
+            \App\Services\MetaCapiService::sendLeadCreated($contact);
+        } catch (\Throwable $e) {}
 
         // Sync duplicate status for this phone
         static::syncDuplicateStatesForPhone($contact->phone);
