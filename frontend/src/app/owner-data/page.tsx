@@ -43,7 +43,8 @@ import {
   Sparkles,
   CheckCircle2,
   ArrowLeft,
-  ArrowRight
+  ArrowRight,
+  GripVertical
 } from 'lucide-react';
 import Link from 'next/link';
 import { hasPermission, refreshCurrentUser, isSuperUser, getCurrentUser } from '@/lib/permissions';
@@ -94,6 +95,23 @@ const ALL_OWNER_COLUMNS: ColumnConfig[] = [
   { key: 'email', label: 'Email Address', category: 'Contact Details' },
   { key: 'created_at', label: 'Created Date', category: 'Record Details' },
   { key: 'notes', label: 'Notes', category: 'Record Details' },
+  { key: 'actions', label: 'Actions', category: 'Record Details' },
+];
+
+const DEFAULT_OWNER_COLUMN_ORDER: string[] = [
+  'owner_name',
+  'assigned_to',
+  'property_name',
+  'property_number',
+  'building_name',
+  'bedrooms',
+  'category',
+  'mobile_number',
+  'phone_number',
+  'email',
+  'created_at',
+  'notes',
+  'actions',
 ];
 
 const DEFAULT_OWNER_COLUMN_VISIBILITY: Record<string, boolean> = {
@@ -292,9 +310,12 @@ export default function OwnerDataPage() {
   const [selectedBedrooms, setSelectedBedrooms] = useState<string[]>([]);
   const [dateRange, setDateRange] = useState<DateRangeValue>({ from: '', to: '', preset: 'all' });
 
-  // Columns Visibility State (Persisted in localStorage, like Lead Pool)
+  // Columns Visibility & Reordering State (Persisted in localStorage & database)
   const [columnsDropdownOpen, setColumnsDropdownOpen] = useState(false);
   const [columnVisibility, setColumnVisibility] = useState<Record<string, boolean>>(DEFAULT_OWNER_COLUMN_VISIBILITY);
+  const [columnOrder, setColumnOrder] = useState<string[]>(DEFAULT_OWNER_COLUMN_ORDER);
+  const [draggedColKey, setDraggedColKey] = useState<string | null>(null);
+  const [dragOverColKey, setDragOverColKey] = useState<string | null>(null);
 
   const formatDateTime = (raw?: any) => {
     if (!raw) return '—';
@@ -310,9 +331,9 @@ export default function OwnerDataPage() {
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem('owner_data_column_visibility');
-      if (saved) {
-        const parsed = JSON.parse(saved);
+      const savedVis = localStorage.getItem('owner_data_column_visibility');
+      if (savedVis) {
+        const parsed = JSON.parse(savedVis);
         setColumnVisibility({
           ...DEFAULT_OWNER_COLUMN_VISIBILITY,
           ...parsed,
@@ -321,8 +342,23 @@ export default function OwnerDataPage() {
       }
     } catch (_) {}
 
+    try {
+      const savedOrder = localStorage.getItem('owner_data_column_order');
+      if (savedOrder) {
+        const parsed = JSON.parse(savedOrder);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const valid = parsed.filter((k: string) => DEFAULT_OWNER_COLUMN_ORDER.includes(k));
+          DEFAULT_OWNER_COLUMN_ORDER.forEach((k) => {
+            if (!valid.includes(k)) valid.push(k);
+          });
+          setColumnOrder(valid);
+        }
+      }
+    } catch (_) {}
+
     getGlobalColumnSettings('owner_data').then((res) => {
-      if (res && res.visibility) {
+      if (!res) return;
+      if (res.visibility) {
         setColumnVisibility({
           ...DEFAULT_OWNER_COLUMN_VISIBILITY,
           ...res.visibility,
@@ -336,6 +372,16 @@ export default function OwnerDataPage() {
           }));
         } catch (_) {}
       }
+      if (res.order && Array.isArray(res.order) && res.order.length > 0) {
+        const valid = res.order.filter((k: string) => DEFAULT_OWNER_COLUMN_ORDER.includes(k));
+        DEFAULT_OWNER_COLUMN_ORDER.forEach((k) => {
+          if (!valid.includes(k)) valid.push(k);
+        });
+        setColumnOrder(valid);
+        try {
+          localStorage.setItem('owner_data_column_order', JSON.stringify(valid));
+        } catch (_) {}
+      }
     });
   }, []);
 
@@ -344,7 +390,52 @@ export default function OwnerDataPage() {
     try {
       localStorage.setItem('owner_data_column_visibility', JSON.stringify(newVisibility));
     } catch (_) {}
-    saveGlobalColumnSettings('owner_data', { visibility: newVisibility });
+    saveGlobalColumnSettings('owner_data', { visibility: newVisibility, order: columnOrder });
+  };
+
+  const updateColumnOrder = (newOrder: string[]) => {
+    setColumnOrder(newOrder);
+    try {
+      localStorage.setItem('owner_data_column_order', JSON.stringify(newOrder));
+    } catch (_) {}
+    saveGlobalColumnSettings('owner_data', { visibility: columnVisibility, order: newOrder });
+  };
+
+  const handleDragStart = (e: React.DragEvent, colKey: string) => {
+    if (colKey === 'actions') return;
+    setDraggedColKey(colKey);
+    e.dataTransfer.setData('text/plain', colKey);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleDragOver = (e: React.DragEvent, targetColKey: string) => {
+    e.preventDefault();
+    if (targetColKey === 'actions') return;
+    if (draggedColKey && draggedColKey !== targetColKey) {
+      setDragOverColKey(targetColKey);
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOverColKey(null);
+  };
+
+  const handleDrop = (e: React.DragEvent, targetColKey: string) => {
+    e.preventDefault();
+    setDragOverColKey(null);
+    if (!draggedColKey || draggedColKey === targetColKey || targetColKey === 'actions') return;
+
+    const newOrder = [...columnOrder];
+    const draggedIndex = newOrder.indexOf(draggedColKey);
+    const targetIndex = newOrder.indexOf(targetColKey);
+
+    if (draggedIndex !== -1 && targetIndex !== -1) {
+      newOrder.splice(draggedIndex, 1);
+      newOrder.splice(targetIndex, 0, draggedColKey);
+      updateColumnOrder(newOrder);
+    }
+    setDraggedColKey(null);
   };
 
   // Sorting & Pagination
@@ -1149,22 +1240,53 @@ export default function OwnerDataPage() {
 
           const firstRow = jsonRows[0];
           const keys = Object.keys(firstRow);
-          const findKey = (candidates: string[]) => {
-            return keys.find(k => candidates.some(cand => k.toLowerCase().includes(cand))) || '';
+          const findKey = (exactCandidates: string[], substringCandidates: string[], excludeSubstrings: string[] = []) => {
+            const cleanKeys = keys.map(k => ({ raw: k, clean: k.trim().toLowerCase() }));
+            // 1. Exact match
+            for (const item of cleanKeys) {
+              if (exactCandidates.some(c => item.clean === c.toLowerCase())) {
+                return item.raw;
+              }
+            }
+            // 2. Substring match respecting exclusions
+            for (const item of cleanKeys) {
+              if (excludeSubstrings.some(ex => item.clean.includes(ex.toLowerCase()))) {
+                continue;
+              }
+              if (substringCandidates.some(c => item.clean.includes(c.toLowerCase()))) {
+                return item.raw;
+              }
+            }
+            return '';
           };
 
-          const kPropName = findKey(['property name', 'prop name']);
-          const kArea = findKey(['area', 'community', 'location']);
-          const kPropNum = findKey(['property number', 'property #', 'unit', 'prop #']);
-          const kBuilding = findKey(['building name', 'building', 'project']);
-          const kBedrooms = findKey(['bedroom', 'bed']);
-          const kPropType = findKey(['property type', 'property types', 'type']);
-          const kOwner = findKey(['owner name', 'owner', 'client name', 'name']);
-          let kPrimary = findKey(['primary', 'mobile', 'whatsapp']);
-          let kSecondary = findKey(['secondary', 'landline']);
-          if (!kPrimary) kPrimary = findKey(['phone']);
-          const kEmail = findKey(['email', 'mail']);
-          const kAssigned = findKey(['assigned advisor', 'assigned to', 'assigned_to', 'advisor', 'agent']);
+          const kPropName = findKey(['property name', 'prop name'], ['property name', 'prop name'], ['owner', 'client', 'customer']);
+          const kArea = findKey(['area', 'community', 'location', 'sub community'], ['area', 'community', 'location'], ['property', 'building']);
+          const kPropNum = findKey(['property number', 'property #', 'unit', 'unit number', 'unit #', 'flat', 'prop #', 'prop number'], ['unit', 'property number', 'property #', 'prop #', 'flat'], []);
+          const kBuilding = findKey(['building name', 'building', 'project name', 'project', 'tower'], ['building', 'project', 'tower', 'cluster'], ['owner', 'client', 'customer']);
+          const kBedrooms = findKey(['bedrooms', 'bedroom', 'no. of bedrooms', 'no of bedrooms', 'beds', 'bed'], ['bedroom', 'bed'], []);
+          const kPropType = findKey(['property type', 'property types', 'type'], ['property type', 'type'], ['owner', 'developer']);
+          const kOwner = findKey(
+            ['owner name', 'owner', 'client name', 'customer name', 'full name', 'name', 'client', 'customer', 'investor'],
+            ['owner', 'client', 'customer', 'investor'],
+            ['property', 'building', 'project']
+          ) || findKey(['name'], ['name'], ['property', 'building', 'project']);
+
+          let kPrimary = findKey(
+            ['primary phone', 'primary phone number', 'primary mobile', 'mobile', 'mobile number', 'whatsapp', 'phone 1'],
+            ['primary', 'mobile', 'whatsapp'],
+            ['secondary']
+          );
+          let kSecondary = findKey(
+            ['secondary phone', 'secondary phone number', 'secondary mobile', 'landline', 'phone 2', 'other phone'],
+            ['secondary', 'landline'],
+            ['primary']
+          );
+          if (!kPrimary) {
+            kPrimary = findKey(['phone', 'phone number'], ['phone'], ['secondary']);
+          }
+          const kEmail = findKey(['email', 'email address', 'mail'], ['email', 'mail'], []);
+          const kAssigned = findKey(['assigned advisor', 'assigned to', 'assigned_to', 'advisor', 'agent'], ['assigned', 'advisor', 'agent'], []);
 
           recordsToImport = jsonRows.map((r) => {
             let b = r[kBedrooms] || null;
@@ -1174,6 +1296,7 @@ export default function OwnerDataPage() {
               pt = b;
               b = null;
             }
+            const ownerVal = (r[kOwner] || '').trim();
             return {
               property_name: r[kPropName] || null,
               area: r[kArea] || null,
@@ -1181,7 +1304,7 @@ export default function OwnerDataPage() {
               building_name: r[kBuilding] || null,
               bedrooms: b,
               property_type: pt,
-              owner_name: r[kOwner] || 'Unknown Owner',
+              owner_name: ownerVal || 'Unknown Owner',
               mobile_number: r[kPrimary] || null,
               phone_number: r[kSecondary] || null,
               email: r[kEmail] || null,
@@ -1201,31 +1324,51 @@ export default function OwnerDataPage() {
           const headerLine = lines[0];
           const headerCols = headerLine.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map((c) => c.replace(/^"|"$/g, '').trim().toLowerCase());
 
-          const findColIdx = (candidates: string[], fallbackIdx: number) => {
-            const found = headerCols.findIndex(h => candidates.some(cand => h.includes(cand)));
-            return found !== -1 ? found : fallbackIdx;
+          const findColIdx = (exactCandidates: string[], substringCandidates: string[], excludeSubstrings: string[] = [], fallbackIdx: number = -1) => {
+            // 1. Exact match
+            for (let i = 0; i < headerCols.length; i++) {
+              const c = headerCols[i];
+              if (exactCandidates.some(cand => c === cand.toLowerCase())) {
+                return i;
+              }
+            }
+            // 2. Substring match
+            for (let i = 0; i < headerCols.length; i++) {
+              const c = headerCols[i];
+              if (excludeSubstrings.some(ex => c.includes(ex.toLowerCase()))) {
+                continue;
+              }
+              if (substringCandidates.some(cand => c.includes(cand.toLowerCase()))) {
+                return i;
+              }
+            }
+            return fallbackIdx;
           };
 
-          const idxPropName = findColIdx(['property name', 'prop name'], 0);
-          const idxArea = findColIdx(['area', 'community', 'location'], 1);
-          const idxPropNum = findColIdx(['property number', 'property #', 'unit', 'prop #'], 2);
-          const idxBuilding = findColIdx(['building name', 'building', 'project'], 3);
-          const idxBedrooms = findColIdx(['bedroom', 'bed'], 4);
-          const idxPropType = findColIdx(['property type', 'property types', 'type'], 5);
-          const idxOwner = findColIdx(['owner name', 'owner', 'client name'], 6);
+          const idxPropName = findColIdx(['property name', 'prop name'], ['property name', 'prop name'], ['owner', 'client'], 0);
+          const idxArea = findColIdx(['area', 'community', 'location'], ['area', 'community', 'location'], ['property', 'building'], 1);
+          const idxPropNum = findColIdx(['property number', 'property #', 'unit', 'unit number', 'unit #', 'flat', 'prop #'], ['unit', 'property #', 'prop #'], [], 2);
+          const idxBuilding = findColIdx(['building name', 'building', 'project name', 'project'], ['building', 'project'], ['owner', 'client'], 3);
+          const idxBedrooms = findColIdx(['bedrooms', 'bedroom', 'no. of bedrooms', 'no of bedrooms', 'beds', 'bed'], ['bedroom', 'bed'], [], 4);
+          const idxPropType = findColIdx(['property type', 'property types', 'type'], ['property type', 'type'], ['owner'], 5);
+          const idxOwner = findColIdx(
+            ['owner name', 'owner', 'client name', 'customer name', 'full name', 'name', 'client', 'customer', 'investor'],
+            ['owner', 'client', 'customer', 'investor'],
+            ['property', 'building', 'project'],
+            6
+          );
 
-          let idxPrimary = headerCols.findIndex(h => h.includes('primary') || h.includes('mobile') || h.includes('whatsapp'));
-          let idxSecondary = headerCols.findIndex(h => h.includes('secondary') || h.includes('landline') || (h.includes('phone') && !h.includes('primary') && !h.includes('mobile')));
+          let idxPrimary = findColIdx(['primary phone', 'primary mobile', 'mobile', 'whatsapp', 'phone 1'], ['primary', 'mobile', 'whatsapp'], ['secondary'], -1);
+          let idxSecondary = findColIdx(['secondary phone', 'secondary mobile', 'landline', 'phone 2'], ['secondary', 'landline'], ['primary'], -1);
 
           if (idxPrimary === -1) {
-            const pIdx = headerCols.findIndex(h => h.includes('phone'));
-            idxPrimary = pIdx !== -1 ? pIdx : 7;
+            idxPrimary = findColIdx(['phone', 'phone number'], ['phone'], ['secondary'], 7);
           }
           if (idxSecondary === -1) {
             idxSecondary = (idxPrimary === 7) ? 8 : 7;
           }
-          const idxEmail = findColIdx(['email', 'mail'], 9);
-          const idxAssigned = findColIdx(['assigned advisor', 'assigned to', 'assigned_to', 'advisor', 'sales advisor', 'agent'], -1);
+          const idxEmail = findColIdx(['email', 'email address', 'mail'], ['email', 'mail'], [], 9);
+          const idxAssigned = findColIdx(['assigned advisor', 'assigned to', 'assigned_to', 'advisor', 'sales advisor', 'agent'], ['assigned', 'advisor', 'agent'], [], -1);
 
           for (let i = 1; i < lines.length; i++) {
             const line = lines[i];
@@ -1240,6 +1383,8 @@ export default function OwnerDataPage() {
                 b = null;
               }
 
+              const ownerVal = (cols[idxOwner] || '').trim();
+
               recordsToImport.push({
                 property_name: cols[idxPropName] || null,
                 area: cols[idxArea] || null,
@@ -1247,7 +1392,7 @@ export default function OwnerDataPage() {
                 building_name: cols[idxBuilding] || null,
                 bedrooms: b,
                 property_type: pt,
-                owner_name: cols[idxOwner] || 'Unknown Owner',
+                owner_name: ownerVal || 'Unknown Owner',
                 mobile_number: cols[idxPrimary] || null,
                 phone_number: cols[idxSecondary] || null,
                 email: cols[idxEmail] || null,
@@ -1336,6 +1481,294 @@ export default function OwnerDataPage() {
   const handleConfirmOwnerMappingAndImport = async () => {
     if (!parsedImportRows || parsedImportRows.length === 0) return;
     await executeOwnerImport(parsedImportRows, {}, [], ownerDuplicateMode);
+  };
+
+  const renderHeaderCell = (colKey: string) => {
+    if (colKey !== 'actions' && !columnVisibility[colKey]) return null;
+
+    const colMeta = ALL_OWNER_COLUMNS.find((c) => c.key === colKey);
+    const label = colMeta?.label || colKey;
+    const isSortable = [
+      'owner_name',
+      'assigned_to',
+      'property_name',
+      'property_number',
+      'building_name',
+      'bedrooms',
+      'category',
+      'created_at',
+    ].includes(colKey);
+    const isSorted = sortBy === colKey;
+    const isDraggable = colKey !== 'actions';
+
+    return (
+      <th
+        key={colKey}
+        draggable={isDraggable}
+        onDragStart={(e) => handleDragStart(e, colKey)}
+        onDragOver={(e) => handleDragOver(e, colKey)}
+        onDragLeave={handleDragLeave}
+        onDrop={(e) => handleDrop(e, colKey)}
+        onClick={() => {
+          if (isSortable) handleSort(colKey);
+        }}
+        className={`py-3 px-4 font-bold select-none transition-all group ${
+          colKey === 'actions' ? 'text-right' : ''
+        } ${isSortable ? 'cursor-pointer hover:text-[#081428]' : isDraggable ? 'cursor-grab active:cursor-grabbing' : ''} ${
+          dragOverColKey === colKey ? 'border-l-2 border-[#C9A84C] bg-amber-50/60' : ''
+        } ${draggedColKey === colKey ? 'opacity-40' : ''}`}
+        title={isDraggable ? 'Click to sort | Drag & drop to reorder column' : undefined}
+      >
+        <div className={`flex items-center gap-1.5 ${colKey === 'actions' ? 'justify-end' : ''}`}>
+          {isDraggable && (
+            <GripVertical className="w-3.5 h-3.5 text-slate-400 opacity-60 group-hover:opacity-100 shrink-0 cursor-grab" />
+          )}
+          <span>{label}</span>
+          {isSortable && (
+            isSorted ? (
+              sortOrder === 'asc' ? (
+                <ArrowUp className="w-3 h-3 text-[#C9A84C] shrink-0" />
+              ) : (
+                <ArrowDown className="w-3 h-3 text-[#C9A84C] shrink-0" />
+              )
+            ) : (
+              <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-40 group-hover:opacity-100 transition-opacity shrink-0" />
+            )
+          )}
+        </div>
+      </th>
+    );
+  };
+
+  const renderBodyCell = (r: OwnerRecord, colKey: string) => {
+    if (colKey !== 'actions' && !columnVisibility[colKey]) return null;
+
+    switch (colKey) {
+      case 'owner_name':
+        return (
+          <td key={colKey} className="py-3.5 px-4 font-semibold text-[#081428]">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-full bg-[#081428] text-[#C9A84C] flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs">
+                {(r.owner_name || 'OW').substring(0, 2).toUpperCase()}
+              </div>
+              <div>
+                <div className="font-bold hover:text-[#C9A84C] transition-colors cursor-pointer" onClick={() => setViewRecord(r)}>
+                  {r.owner_name || 'Unknown Owner'}
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono">ID: #{r.id}</div>
+              </div>
+            </div>
+          </td>
+        );
+
+      case 'assigned_to':
+        return (
+          <td key={colKey} className="py-3.5 px-4 font-semibold text-xs whitespace-nowrap">
+            {r.assigned_to && r.assigned_to !== 'Unassigned' ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#081428] text-[#C9A84C] border border-[#C9A84C]/30 shadow-2xs">
+                <UserCheck className="w-3.5 h-3.5 text-[#C9A84C]" />
+                <span>{r.assigned_to}</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 border border-slate-200">
+                Unassigned
+              </span>
+            )}
+          </td>
+        );
+
+      case 'property_name':
+        return (
+          <td key={colKey} className="py-3.5 px-4 font-medium text-[#081428]">
+            <div className="flex items-center gap-1.5">
+              <Home className="w-3.5 h-3.5 text-[#C9A84C] shrink-0" />
+              <span className="truncate max-w-[180px]" title={r.property_name || 'N/A'}>
+                {r.property_name || '—'}
+              </span>
+            </div>
+          </td>
+        );
+
+      case 'property_number':
+        return (
+          <td key={colKey} className="py-3.5 px-4 font-mono font-medium text-slate-700">
+            <span className="px-2 py-0.5 bg-slate-100 rounded text-[11px] border border-slate-200">
+              {r.property_number || '—'}
+            </span>
+          </td>
+        );
+
+      case 'building_name':
+        return (
+          <td key={colKey} className="py-3.5 px-4">
+            <div className="font-medium text-[#081428] truncate max-w-[170px]" title={r.building_name || ''}>
+              {r.building_name || '—'}
+            </div>
+            <div className="flex items-center gap-1 text-[10px] text-[#C9A84C] font-semibold mt-0.5">
+              <MapPin className="w-3 h-3" />
+              <span>{r.area || 'Dubai'}</span>
+            </div>
+          </td>
+        );
+
+      case 'bedrooms':
+        return (
+          <td key={colKey} className="py-3.5 px-4">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200/60 rounded text-[10px] font-bold">
+                {r.bedrooms || '—'}
+              </span>
+              <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[10px] font-medium">
+                {r.property_type || '—'}
+              </span>
+            </div>
+          </td>
+        );
+
+      case 'category':
+        return (
+          <td key={colKey} className="py-3.5 px-4 whitespace-nowrap">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-900 border border-amber-200">
+              💼 {r.category || 'Business Executives'}
+            </span>
+          </td>
+        );
+
+      case 'mobile_number':
+        return (
+          <td key={colKey} className="py-3.5 px-4">
+            {r.mobile_number ? (
+              <div className="flex items-center gap-1.5">
+                <Smartphone className="w-3 h-3 text-emerald-600 shrink-0" />
+                <span className="font-mono text-[11px] text-slate-800 font-medium">{r.mobile_number}</span>
+                <button
+                  onClick={() => copyToClipboard(r.mobile_number || '', `mob-${r.id}`)}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  title="Copy Primary Phone"
+                >
+                  {copiedField === `mob-${r.id}` ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                </button>
+              </div>
+            ) : (
+              <span className="text-slate-400 text-[11px]">—</span>
+            )}
+          </td>
+        );
+
+      case 'phone_number':
+        return (
+          <td key={colKey} className="py-3.5 px-4">
+            {r.phone_number ? (
+              <div className="flex items-center gap-1.5 text-slate-600">
+                <Phone className="w-3 h-3 text-slate-400 shrink-0" />
+                <span className="font-mono text-[10px]">{r.phone_number}</span>
+                <button
+                  onClick={() => copyToClipboard(r.phone_number || '', `ph-${r.id}`)}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  title="Copy Secondary Phone"
+                >
+                  {copiedField === `ph-${r.id}` ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                </button>
+              </div>
+            ) : (
+              <span className="text-slate-400 text-[11px]">—</span>
+            )}
+          </td>
+        );
+
+      case 'email':
+        return (
+          <td key={colKey} className="py-3.5 px-4">
+            {r.email ? (
+              <div className="flex items-center gap-1.5 text-slate-700">
+                <Mail className="w-3 h-3 text-slate-400 shrink-0" />
+                <a
+                  href={`mailto:${r.email}`}
+                  className="text-[11px] hover:text-[#C9A84C] hover:underline truncate max-w-[150px]"
+                  title={r.email}
+                >
+                  {r.email}
+                </a>
+                <button
+                  onClick={() => copyToClipboard(r.email || '', `em-${r.id}`)}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  title="Copy Email"
+                >
+                  {copiedField === `em-${r.id}` ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                </button>
+              </div>
+            ) : (
+              <span className="text-slate-400 text-[11px]">—</span>
+            )}
+          </td>
+        );
+
+      case 'created_at':
+        return (
+          <td key={colKey} className="py-3.5 px-4 text-slate-600 font-mono text-xs whitespace-nowrap">
+            <div className="flex items-center gap-1.5">
+              <Calendar className="w-3 h-3 text-[#C9A84C] shrink-0" />
+              <span>{formatDateTime(r.created_at)}</span>
+            </div>
+          </td>
+        );
+
+      case 'notes':
+        return (
+          <td key={colKey} className="py-3.5 px-4 max-w-[200px] truncate text-slate-500" title={r.notes || ''}>
+            {r.notes || '—'}
+          </td>
+        );
+
+      case 'actions':
+        return (
+          <td key={colKey} className="py-3.5 px-4 text-right">
+            <div className="flex items-center justify-end gap-1.5">
+              {canClaim && (!r.assigned_to || r.assigned_to === 'Unassigned') && (
+                <button
+                  onClick={() => handleClaimRecord(r.id, r.owner_name)}
+                  disabled={claimingId === r.id}
+                  className="p-1.5 bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-700 rounded border border-emerald-200 cursor-pointer transition-colors"
+                  title="Claim this unassigned property to yourself"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                onClick={() => setViewRecord(r)}
+                className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded cursor-pointer transition-colors"
+                title="View Details"
+              >
+                <Eye className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => handleOpenEdit(r)}
+                className="p-1.5 bg-slate-100 hover:bg-[#081428] hover:text-[#C9A84C] text-slate-600 rounded cursor-pointer transition-colors"
+                title="Edit Owner Record"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+              </button>
+              <Link
+                href={`/whatsapp?phone=${encodeURIComponent(r.mobile_number || r.phone_number || '')}&name=${encodeURIComponent(r.owner_name || '')}`}
+                className="p-1.5 bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-600 rounded border border-emerald-200 transition-colors"
+                title="Open WhatsApp Chat"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+              </Link>
+              <button
+                onClick={() => handleDelete(r.id, r.owner_name)}
+                className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded cursor-pointer transition-colors"
+                title="Delete Record"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </td>
+        );
+
+      default:
+        return null;
+    }
   };
 
   if (canViewOwnerData === false) {
@@ -1594,7 +2027,10 @@ export default function OwnerDataPage() {
                     <span>Manage Table Columns</span>
                     <button
                       type="button"
-                      onClick={() => updateColumnVisibility(DEFAULT_OWNER_COLUMN_VISIBILITY)}
+                      onClick={() => {
+                        updateColumnVisibility(DEFAULT_OWNER_COLUMN_VISIBILITY);
+                        updateColumnOrder(DEFAULT_OWNER_COLUMN_ORDER);
+                      }}
                       className="text-[11px] text-[#C9A84C] hover:underline cursor-pointer"
                     >
                       Reset Default
@@ -1647,122 +2083,20 @@ export default function OwnerDataPage() {
                   </button>
                 </th>
 
-                {/* 1. Owner Name */}
-                {columnVisibility.owner_name && (
-                  <th className="py-3 px-4 cursor-pointer hover:text-[#081428]" onClick={() => handleSort('owner_name')}>
-                    <div className="flex items-center gap-1.5">
-                      <span>Owner Name</span>
-                      {sortBy === 'owner_name' ? (sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 text-[#C9A84C]" /> : <ArrowDown className="w-3 h-3 text-[#C9A84C]" />) : <ArrowUpDown className="w-3 h-3 text-slate-300" />}
-                    </div>
-                  </th>
-                )}
-
-                {/* Assigned Advisor */}
-                {columnVisibility.assigned_to && (
-                  <th className="py-3 px-4 cursor-pointer hover:text-[#081428]" onClick={() => handleSort('assigned_to')}>
-                    <div className="flex items-center gap-1.5">
-                      <span>Assigned Advisor</span>
-                      {sortBy === 'assigned_to' ? (sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 text-[#C9A84C]" /> : <ArrowDown className="w-3 h-3 text-[#C9A84C]" />) : <ArrowUpDown className="w-3 h-3 text-slate-300" />}
-                    </div>
-                  </th>
-                )}
-
-                {/* 2. Property Name */}
-                {columnVisibility.property_name && (
-                  <th className="py-3 px-4 cursor-pointer hover:text-[#081428]" onClick={() => handleSort('property_name')}>
-                    <div className="flex items-center gap-1.5">
-                      <span>Property Name</span>
-                      {sortBy === 'property_name' ? (sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 text-[#C9A84C]" /> : <ArrowDown className="w-3 h-3 text-[#C9A84C]" />) : <ArrowUpDown className="w-3 h-3 text-slate-300" />}
-                    </div>
-                  </th>
-                )}
-
-                {/* 3. Property Number */}
-                {columnVisibility.property_number && (
-                  <th className="py-3 px-4 cursor-pointer hover:text-[#081428]" onClick={() => handleSort('property_number')}>
-                    <div className="flex items-center gap-1.5">
-                      <span>Unit / Prop #</span>
-                      {sortBy === 'property_number' ? (sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 text-[#C9A84C]" /> : <ArrowDown className="w-3 h-3 text-[#C9A84C]" />) : <ArrowUpDown className="w-3 h-3 text-slate-300" />}
-                    </div>
-                  </th>
-                )}
-
-                {/* 4. Building Name & Area */}
-                {columnVisibility.building_name && (
-                  <th className="py-3 px-4 cursor-pointer hover:text-[#081428]" onClick={() => handleSort('building_name')}>
-                    <div className="flex items-center gap-1.5">
-                      <span>Building & Area</span>
-                      {sortBy === 'building_name' ? (sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 text-[#C9A84C]" /> : <ArrowDown className="w-3 h-3 text-[#C9A84C]" />) : <ArrowUpDown className="w-3 h-3 text-slate-300" />}
-                    </div>
-                  </th>
-                )}
-
-                {/* 5. Bedrooms & Property Types */}
-                {columnVisibility.bedrooms && (
-                  <th className="py-3 px-4 cursor-pointer hover:text-[#081428]" onClick={() => handleSort('bedrooms')}>
-                    <div className="flex items-center gap-1.5">
-                      <span>Type / Beds</span>
-                      {sortBy === 'bedrooms' ? (sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 text-[#C9A84C]" /> : <ArrowDown className="w-3 h-3 text-[#C9A84C]" />) : <ArrowUpDown className="w-3 h-3 text-slate-300" />}
-                    </div>
-                  </th>
-                )}
-
-                {/* Category Column */}
-                {columnVisibility.category && (
-                  <th className="py-3 px-4 cursor-pointer hover:text-[#081428]" onClick={() => handleSort('category')}>
-                    <div className="flex items-center gap-1.5">
-                      <span>Category</span>
-                      {sortBy === 'category' ? (sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 text-[#C9A84C]" /> : <ArrowDown className="w-3 h-3 text-[#C9A84C]" />) : <ArrowUpDown className="w-3 h-3 text-slate-300" />}
-                    </div>
-                  </th>
-                )}
-
-                {/* 6. Mobile Number */}
-                {columnVisibility.mobile_number && (
-                  <th className="py-3 px-4">Primary Phone</th>
-                )}
-
-                {/* 7. Phone Number */}
-                {columnVisibility.phone_number && (
-                  <th className="py-3 px-4">Secondary Phone</th>
-                )}
-
-                {/* 8. Email */}
-                {columnVisibility.email && (
-                  <th className="py-3 px-4">Email</th>
-                )}
-
-
-                {/* 10. Created Date */}
-                {columnVisibility.created_at && (
-                  <th className="py-3 px-4 cursor-pointer hover:text-[#081428]" onClick={() => handleSort('created_at')}>
-                    <div className="flex items-center gap-1.5">
-                      <span>Created Date</span>
-                      {sortBy === 'created_at' ? (sortOrder === 'asc' ? <ArrowUp className="w-3 h-3 text-[#C9A84C]" /> : <ArrowDown className="w-3 h-3 text-[#C9A84C]" />) : <ArrowUpDown className="w-3 h-3 text-slate-300" />}
-                    </div>
-                  </th>
-                )}
-
-                {/* 11. Notes */}
-                {columnVisibility.notes && (
-                  <th className="py-3 px-4">Notes</th>
-                )}
-
-                {/* 12. Actions - Permanent & Mandatory */}
-                <th className="py-3 px-4 text-right">Actions</th>
+                {columnOrder.map((colKey) => renderHeaderCell(colKey))}
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E8E2D9] text-xs">
               {loading ? (
                 <tr>
-                  <td colSpan={13} className="py-16 text-center text-slate-500">
+                  <td colSpan={1 + columnOrder.filter((k) => k === 'actions' || columnVisibility[k]).length} className="py-16 text-center text-slate-500">
                     <RefreshCw className="w-6 h-6 animate-spin text-[#C9A84C] mx-auto mb-2" />
                     <span>Loading Owner Property Registry...</span>
                   </td>
                 </tr>
               ) : records.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="py-16 text-center text-slate-500">
+                  <td colSpan={1 + columnOrder.filter((k) => k === 'actions' || columnVisibility[k]).length} className="py-16 text-center text-slate-500">
                     <Building2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                     <p className="font-semibold text-slate-700">No Owner Records Found</p>
                     <p className="text-xs text-slate-400 mt-1">Try adjusting your search criteria or add a new owner record.</p>
@@ -1793,227 +2127,8 @@ export default function OwnerDataPage() {
                         </button>
                       </td>
 
-                      {/* 1. Owner Name with Avatar */}
-                      {columnVisibility.owner_name && (
-                        <td className="py-3.5 px-4 font-semibold text-[#081428]">
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-8 h-8 rounded-full bg-[#081428] text-[#C9A84C] flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs">
-                              {r.owner_name.substring(0, 2).toUpperCase()}
-                            </div>
-                            <div>
-                              <div className="font-bold hover:text-[#C9A84C] transition-colors cursor-pointer" onClick={() => setViewRecord(r)}>
-                                {r.owner_name}
-                              </div>
-                              <div className="text-[10px] text-slate-400 font-mono">ID: #{r.id}</div>
-                            </div>
-                          </div>
-                        </td>
-                      )}
-
-                      {/* Assigned Advisor */}
-                      {columnVisibility.assigned_to && (
-                        <td className="py-3.5 px-4 font-semibold text-xs whitespace-nowrap">
-                          {r.assigned_to && r.assigned_to !== 'Unassigned' ? (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#081428] text-[#C9A84C] border border-[#C9A84C]/30 shadow-2xs">
-                              <UserCheck className="w-3.5 h-3.5 text-[#C9A84C]" />
-                              <span>{r.assigned_to}</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 border border-slate-200">
-                              Unassigned
-                            </span>
-                          )}
-                        </td>
-                      )}
-
-                      {/* 2. Property Name */}
-                      {columnVisibility.property_name && (
-                        <td className="py-3.5 px-4 font-medium text-[#081428]">
-                          <div className="flex items-center gap-1.5">
-                            <Home className="w-3.5 h-3.5 text-[#C9A84C] shrink-0" />
-                            <span className="truncate max-w-[180px]" title={r.property_name || 'N/A'}>
-                              {r.property_name || '—'}
-                            </span>
-                          </div>
-                        </td>
-                      )}
-
-                      {/* 3. Property Number */}
-                      {columnVisibility.property_number && (
-                        <td className="py-3.5 px-4 font-mono font-medium text-slate-700">
-                          <span className="px-2 py-0.5 bg-slate-100 rounded text-[11px] border border-slate-200">
-                            {r.property_number || '—'}
-                          </span>
-                        </td>
-                      )}
-
-                      {/* 4. Building Name & Area */}
-                      {columnVisibility.building_name && (
-                        <td className="py-3.5 px-4">
-                          <div className="font-medium text-[#081428] truncate max-w-[170px]" title={r.building_name || ''}>
-                            {r.building_name || '—'}
-                          </div>
-                          <div className="flex items-center gap-1 text-[10px] text-[#C9A84C] font-semibold mt-0.5">
-                            <MapPin className="w-3 h-3" />
-                            <span>{r.area || 'Dubai'}</span>
-                          </div>
-                        </td>
-                      )}
-
-                      {/* 5. Bedrooms & Property Types */}
-                      {columnVisibility.bedrooms && (
-                        <td className="py-3.5 px-4">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200/60 rounded text-[10px] font-bold">
-                              {r.bedrooms || '—'}
-                            </span>
-                            <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[10px] font-medium">
-                              {r.property_type || '—'}
-                            </span>
-                          </div>
-                        </td>
-                      )}
-
-                      {/* Category Column */}
-                      {columnVisibility.category && (
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-900 border border-amber-200">
-                            💼 {r.category || 'Business Executives'}
-                          </span>
-                        </td>
-                      )}
-
-                      {/* 6. Mobile Number with Copy */}
-                      {columnVisibility.mobile_number && (
-                        <td className="py-3.5 px-4">
-                          {r.mobile_number ? (
-                            <div className="flex items-center gap-1.5">
-                              <Smartphone className="w-3 h-3 text-emerald-600 shrink-0" />
-                              <span className="font-mono text-[11px] text-slate-800 font-medium">{r.mobile_number}</span>
-                              <button
-                                onClick={() => copyToClipboard(r.mobile_number || '', `mob-${r.id}`)}
-                                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                                title="Copy Primary Phone"
-                              >
-                                {copiedField === `mob-${r.id}` ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-slate-400 text-[11px]">—</span>
-                          )}
-                        </td>
-                      )}
-
-                      {/* 7. Phone Number */}
-                      {columnVisibility.phone_number && (
-                        <td className="py-3.5 px-4">
-                          {r.phone_number ? (
-                            <div className="flex items-center gap-1.5 text-slate-600">
-                              <Phone className="w-3 h-3 text-slate-400 shrink-0" />
-                              <span className="font-mono text-[10px]">{r.phone_number}</span>
-                              <button
-                                onClick={() => copyToClipboard(r.phone_number || '', `ph-${r.id}`)}
-                                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                                title="Copy Secondary Phone"
-                              >
-                                {copiedField === `ph-${r.id}` ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-slate-400 text-[11px]">—</span>
-                          )}
-                        </td>
-                      )}
-
-                      {/* 8. Email */}
-                      {columnVisibility.email && (
-                        <td className="py-3.5 px-4">
-                          {r.email ? (
-                            <div className="flex items-center gap-1.5 text-slate-700">
-                              <Mail className="w-3 h-3 text-slate-400 shrink-0" />
-                              <a
-                                href={`mailto:${r.email}`}
-                                className="text-[11px] hover:text-[#C9A84C] hover:underline truncate max-w-[150px]"
-                                title={r.email}
-                              >
-                                {r.email}
-                              </a>
-                              <button
-                                onClick={() => copyToClipboard(r.email || '', `em-${r.id}`)}
-                                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                                title="Copy Email"
-                              >
-                                {copiedField === `em-${r.id}` ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-slate-400 text-[11px]">—</span>
-                          )}
-                        </td>
-                      )}
-
-
-                      {/* 10. Created Date */}
-                      {columnVisibility.created_at && (
-                        <td className="py-3.5 px-4 text-slate-600 font-mono text-xs whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
-                            <Calendar className="w-3 h-3 text-[#C9A84C] shrink-0" />
-                            <span>{formatDateTime(r.created_at)}</span>
-                          </div>
-                        </td>
-                      )}
-
-                      {/* 11. Notes */}
-                      {columnVisibility.notes && (
-                        <td className="py-3.5 px-4 max-w-[200px] truncate text-slate-500" title={r.notes || ''}>
-                          {r.notes || '—'}
-                        </td>
-                      )}
-
-                      {/* 12. Actions - Permanent & Mandatory */}
-                      <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                            {canClaim && (!r.assigned_to || r.assigned_to === 'Unassigned') && (
-                              <button
-                                onClick={() => handleClaimRecord(r.id, r.owner_name)}
-                                disabled={claimingId === r.id}
-                                className="p-1.5 bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-700 rounded border border-emerald-200 cursor-pointer transition-colors"
-                                title="Claim this unassigned property to yourself"
-                              >
-                                <Zap className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            <button
-                              onClick={() => setViewRecord(r)}
-                              className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded cursor-pointer transition-colors"
-                              title="View Details"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => handleOpenEdit(r)}
-                              className="p-1.5 bg-slate-100 hover:bg-[#081428] hover:text-[#C9A84C] text-slate-600 rounded cursor-pointer transition-colors"
-                              title="Edit Owner Record"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <Link
-                              href={`/whatsapp?phone=${encodeURIComponent(r.mobile_number || r.phone_number || '')}&name=${encodeURIComponent(r.owner_name || '')}`}
-                              className="p-1.5 bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-600 rounded border border-emerald-200 transition-colors"
-                              title="Open WhatsApp Chat"
-                            >
-                              <MessageSquare className="w-3.5 h-3.5" />
-                            </Link>
-                            <button
-                              onClick={() => handleDelete(r.id, r.owner_name)}
-                              className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded cursor-pointer transition-colors"
-                              title="Delete Record"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
+                      {columnOrder.map((colKey) => renderBodyCell(r, colKey))}
+                    </tr>
                   );
                 })
               )}

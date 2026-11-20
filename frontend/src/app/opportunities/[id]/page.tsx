@@ -6,7 +6,7 @@ import Sidebar from '@/components/Sidebar';
 import SalesHandoverModal from '@/components/SalesHandoverModal';
 import SendEmailModal from '@/components/SendEmailModal';
 import SearchableSelect from '@/components/SearchableSelect';
-import { fetchApi } from '@/lib/api';
+import { fetchApi, API_BASE_URL } from '@/lib/api';
 import { 
   Building2, User, Phone, Mail, Clock, ShieldCheck, Flame, 
   CheckCircle2, ArrowRight, Activity as ActivityIcon, MessageSquare, Plus, FileText, Sparkles, RotateCcw, Loader2,
@@ -18,7 +18,6 @@ import { useRouter } from 'next/navigation';
 import Swal from 'sweetalert2';
 
 const getPlayableAudioUrl = (url: string | null | undefined, recId?: number) => {
-  const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://api.fsadvisory.ae/api';
   if (!url) {
     return recId ? `${API_BASE_URL}/3cx/recordings/${recId}/stream` : '';
   }

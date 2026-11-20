@@ -4,11 +4,17 @@ export const getApiBaseUrl = (): string => {
   }
   if (typeof window !== 'undefined') {
     const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
+      return 'http://localhost:8000/api';
+    }
     if (host.includes('fsadvisory.ae')) {
       return 'https://api.fsadvisory.ae/api';
     }
   }
-  return 'https://api.fsadvisory.ae/api';
+  if (process.env.NODE_ENV === 'production') {
+    return 'https://api.fsadvisory.ae/api';
+  }
+  return 'http://localhost:8000/api';
 };
 
 export const API_BASE_URL = getApiBaseUrl();

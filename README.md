@@ -3171,6 +3171,28 @@ An enterprise-grade, high-density Real Estate CRM built for **FS Advisory (Dubai
   - **Data Isolation Guarantee**:
     - Re-verified that Owner Data is stored and managed strictly in its dedicated `owner_records` database table, remaining completely isolated from external marketing leads in the `contacts` table until converted into active pipeline deals.
 
+- **227 — Localhost Development Environment Isolation & Dynamic API Base URL Resolution (`api.ts`, `.env.local`, `opportunities/[id]/page.tsx`, `ContactDetailModal.tsx`, `ContactDrawer.tsx`)**:
+  - **Environment Leak Prevention**:
+    - Previously, `frontend/src/lib/api.ts` defaulted to `'https://api.fsadvisory.ae/api'` if `NEXT_PUBLIC_API_URL` was not explicitly set in the local environment, causing local frontend sessions running on `http://localhost:3000` to dispatch requests to the live production database.
+    - Updated [`api.ts`](file:///d:/FSadvisory-crm/frontend/src/lib/api.ts) with intelligent runtime hostname detection:
+      - Automatically routes to `http://localhost:8000/api` when accessed from `localhost`, `127.0.0.1`, or development mode (`process.env.NODE_ENV !== 'production'`).
+      - Routes to `https://api.fsadvisory.ae/api` only when running under production on `*.fsadvisory.ae`.
+    - Created local-only untracked environment configuration [`frontend/.env.local`](file:///d:/FSadvisory-crm/frontend/.env.local) explicitly defining `NEXT_PUBLIC_API_URL=http://localhost:8000/api`.
+    - Refactored `opportunities/[id]/page.tsx`, `ContactDetailModal.tsx`, and `ContactDrawer.tsx` to uniformly consume the centralized `API_BASE_URL` from `@/lib/api` instead of utilizing inline hardcoded production fallback strings.
+
+- **228 — Owner Data Draggable & Reorderable Table Columns & Import Owner Name Parser Fix (`owner-data/page.tsx`, `OwnerDataController.php`)**:
+  - **Draggable & Reorderable Table Columns**:
+    - Implemented interactive drag-and-drop column reordering on the Owner Data registry table ([`owner-data/page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/owner-data/page.tsx)) using HTML5 Drag and Drop events (`onDragStart`, `onDragOver`, `onDragLeave`, `onDrop`, `onDragEnd`).
+    - Added visual grip handle (`GripVertical`), drag indicator styling (`opacity-40 border-dashed`), and gold highlight accents during column repositioning.
+    - Persisted custom column ordering across user browser sessions and synced globally via `getGlobalColumnSettings('owner_data')` and `saveGlobalColumnSettings('owner_data', ...)`.
+    - Maintained domain integrity: Permanent Action column (`actions`) is non-draggable, anchored to the far right, and excluded from column toggle dropdowns.
+    - All dynamic table header cells (`renderHeaderCell`) and body cells (`renderBodyCell`) support sorting, formatted dates with time (`YYYY-MM-DD HH:mm`), phone/email copy shortcuts, WhatsApp integration, and full row action triggers.
+  - **Import Owner Name Parser Resolution**:
+    - **Issue**: During Excel/CSV import, Owner Names were not appearing in the preview modal or database, defaulting to `"Unknown Owner"` or property titles.
+    - **Root Cause**: In [`owner-data/page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/owner-data/page.tsx), `findKey(['owner name', 'owner', 'client name', 'name'])` was performing a loose substring search on column headers. Because the uploaded template featured `"Property Name"` before `"Owner Name"` and contained the substring `"name"`, the parser inadvertently matched `"Property Name"` instead of `"Owner Name"`. If `"Property Name"` was empty, `owner_name` became empty or `"Unknown Owner"`.
+    - **Fix**: Upgraded both Excel and CSV parsers in [`owner-data/page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/owner-data/page.tsx) with strict priority matching (`kOwner` looks specifically for exact matches like `"owner name"`, `"owner"`, `"client name"`, `"full name"`, and explicitly excludes headers containing `"property"`, `"building"`, `"project"`, or `"unit"`).
+    - **Backend Safety Net**: Updated [`OwnerDataController.php`](file:///d:/FSadvisory-crm/backend/app/Http/Controllers/Api/OwnerDataController.php) to exhaustively check for `$row['owner_name']`, `$row['owner']`, `$row['client_name']`, `$row['name']`, `$row['Owner Name']`, `$row['OWNER NAME']`, falling back gracefully to `"Owner ({phone})"` if no name exists.
+
 ## ⚙️ Installation & Running Instructions
 
 ### 1. Database (MySQL RDBMS)

@@ -10,11 +10,10 @@ import {
   PhoneIncoming, PhoneOutgoing, Send, Download, RefreshCw, PhoneCall
 } from 'lucide-react';
 import Link from 'next/link';
-import { fetchApi } from '@/lib/api';
+import { fetchApi, API_BASE_URL } from '@/lib/api';
 import { launch3cxCallDialog } from '@/lib/callDialer';
 
 const getPlayableAudioUrl = (url: string | null | undefined, recId?: number) => {
-  const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://api.fsadvisory.ae/api';
   if (!url) {
     return recId ? `${API_BASE_URL}/3cx/recordings/${recId}/stream` : '';
   }

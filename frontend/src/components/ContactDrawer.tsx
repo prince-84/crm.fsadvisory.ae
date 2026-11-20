@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import Swal from 'sweetalert2';
-import { fetchApi } from '@/lib/api';
+import { fetchApi, API_BASE_URL } from '@/lib/api';
 import { hasAnyPermission, getCurrentUser } from '@/lib/permissions';
 import { launch3cxCallDialog, trigger3cxDial } from '@/lib/callDialer';
 
@@ -41,7 +41,6 @@ const formatCallOutcome = (outcome: string | null | undefined): string => {
 };
 
 const getPlayableAudioUrl = (url: string | null | undefined, recId?: number) => {
-  const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://api.fsadvisory.ae/api';
   if (!url) {
     return recId ? `${API_BASE_URL}/3cx/recordings/${recId}/stream` : '';
   }

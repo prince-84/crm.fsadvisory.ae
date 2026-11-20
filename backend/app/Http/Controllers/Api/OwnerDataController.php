@@ -637,7 +637,8 @@ class OwnerDataController extends Controller
         array &$fileEmailRecords,
         int $rowIndex
     ): array {
-        $ownerName = trim((string)($row['owner_name'] ?? 'Unknown Owner'));
+        $ownerName = trim((string)($row['owner_name'] ?? ($row['owner'] ?? ($row['client_name'] ?? ($row['name'] ?? ($row['Owner Name'] ?? ($row['Client Name'] ?? 'Unknown Owner')))))));
+        if (empty($ownerName)) $ownerName = 'Unknown Owner';
         $mobilePhone = trim((string)($row['mobile_number'] ?? ''));
         $secPhone = trim((string)($row['phone_number'] ?? ''));
         $email = trim((string)($row['email'] ?? ''));
@@ -854,7 +855,8 @@ class OwnerDataController extends Controller
         $duplicatesList = [];
 
         foreach ($rows as $index => $row) {
-            $ownerName = trim((string)($row['owner_name'] ?? 'Unknown Owner'));
+            $ownerName = trim((string)($row['owner_name'] ?? ($row['owner'] ?? ($row['client_name'] ?? ($row['name'] ?? ($row['Owner Name'] ?? ($row['Client Name'] ?? 'Unknown Owner')))))));
+            if (empty($ownerName)) $ownerName = 'Unknown Owner';
             $mobilePhone = trim((string)($row['mobile_number'] ?? ''));
             $secPhone = trim((string)($row['phone_number'] ?? ''));
             $email = trim((string)($row['email'] ?? ''));
@@ -1014,7 +1016,10 @@ class OwnerDataController extends Controller
             $activeUsers = User::where('is_active', true)->get();
 
             foreach ($rows as $index => $row) {
-                if (empty($row['owner_name'])) continue;
+                $ownerName = trim((string)($row['owner_name'] ?? ($row['owner'] ?? ($row['client_name'] ?? ($row['name'] ?? ($row['Owner Name'] ?? ($row['Client Name'] ?? '')))))));
+                if (empty($ownerName)) {
+                    $ownerName = 'Unknown Owner';
+                }
 
                 $mobilePhone = trim((string)($row['mobile_number'] ?? ''));
                 $secPhone = trim((string)($row['phone_number'] ?? ''));
@@ -1158,7 +1163,7 @@ class OwnerDataController extends Controller
                     'building_name'   => $building,
                     'bedrooms'        => $rawBedrooms,
                     'property_type'   => $rawPropType,
-                    'owner_name'      => $row['owner_name'],
+                    'owner_name'      => $ownerName,
                     'phone_number'    => $secPhone ?: null,
                     'mobile_number'   => $mobilePhone ?: null,
                     'email'           => $email ?: null,
