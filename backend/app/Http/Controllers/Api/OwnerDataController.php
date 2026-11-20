@@ -624,7 +624,174 @@ class OwnerDataController extends Controller
     }
 
     /**
-     * Preview and analyze CSV / Excel owner records against database duplicates and Master Catalogs before saving.
+     * Evaluate whether an owner record row is a duplicate against database or previous file rows.
+     * Respects multi-property owners: same phone across different projects/units is NOT a duplicate.
+     */
+    private function checkOwnerDuplicate(
+        array $row,
+        array $dbUnitBldgMap,
+        array $dbPhoneRecords,
+        array $dbEmailRecords,
+        array &$fileUnitBldgMap,
+        array &$filePhoneRecords,
+        array &$fileEmailRecords,
+        int $rowIndex
+    ): array {
+        $ownerName = trim((string)($row['owner_name'] ?? 'Unknown Owner'));
+        $mobilePhone = trim((string)($row['mobile_number'] ?? ''));
+        $secPhone = trim((string)($row['phone_number'] ?? ''));
+        $email = trim((string)($row['email'] ?? ''));
+        $propNum = trim((string)($row['property_number'] ?? ''));
+        $bldg = trim((string)($row['building_name'] ?? ($row['property_name'] ?? '')));
+
+        $normP = $this->normalizePhone($mobilePhone);
+        $normS = $this->normalizePhone($secPhone);
+        $normEmail = (!empty($email) && str_contains($email, '@')) ? mb_strtolower(trim($email), 'UTF-8') : null;
+
+        $inUnit = trim($propNum);
+        $inBldg = trim($bldg);
+        $inUnitNorm = mb_strtolower($inUnit, 'UTF-8');
+        $inBldgNorm = mb_strtolower($inBldg, 'UTF-8');
+
+        $isDuplicate = false;
+        $duplicateSource = null;
+        $matchedRecordId = null;
+        $matchedInfo = null;
+
+        // 1. Check against Database
+        // 1A. Exact Unit + Building Match in Database
+        if ($inUnitNorm !== '' && $inBldgNorm !== '') {
+            $unitKey = $inUnitNorm . '::' . $inBldgNorm;
+            if (isset($dbUnitBldgMap[$unitKey])) {
+                $dbHit = $dbUnitBldgMap[$unitKey];
+                $isDuplicate = true;
+                $duplicateSource = 'database';
+                $matchedRecordId = $dbHit['id'];
+                $matchedInfo = "Already in Owner Data: {$dbHit['name']} (#{$dbHit['id']}) [Unit {$dbHit['unit']} in {$dbHit['building']}]";
+            }
+        }
+
+        // 1B. Phone or Email Match against Database
+        if (!$isDuplicate && (!empty($normP) || !empty($normS) || !empty($normEmail))) {
+            $matchedDbRecords = [];
+            if (!empty($normP) && isset($dbPhoneRecords[$normP])) {
+                $matchedDbRecords = array_merge($matchedDbRecords, $dbPhoneRecords[$normP]);
+            }
+            if (!empty($normS) && isset($dbPhoneRecords[$normS])) {
+                $matchedDbRecords = array_merge($matchedDbRecords, $dbPhoneRecords[$normS]);
+            }
+            if (!empty($normEmail) && isset($dbEmailRecords[$normEmail])) {
+                $matchedDbRecords = array_merge($matchedDbRecords, $dbEmailRecords[$normEmail]);
+            }
+
+            foreach ($matchedDbRecords as $rec) {
+                // If both have building names specified:
+                if ($inBldgNorm !== '' && $rec['bldg_norm'] !== '') {
+                    if ($inBldgNorm === $rec['bldg_norm']) {
+                        // Same building! Check unit numbers
+                        if ($inUnitNorm !== '' && $rec['unit_norm'] !== '' && $inUnitNorm !== $rec['unit_norm']) {
+                            // Different unit in same building -> Valid distinct property
+                            continue;
+                        }
+                        // Same unit or one/both units unspecified in same building -> Duplicate!
+                        $isDuplicate = true;
+                        $duplicateSource = 'database';
+                        $matchedRecordId = $rec['id'];
+                        $matchedInfo = "Already in Owner Data: {$rec['name']} (#{$rec['id']}) in {$rec['building']}";
+                        break;
+                    } else {
+                        // Different buildings -> Distinct property for same owner! Not a duplicate.
+                        continue;
+                    }
+                } elseif ($inBldgNorm === '' && $rec['bldg_norm'] === '') {
+                    // Neither has building specified, but phone or email matches -> Duplicate contact
+                    $isDuplicate = true;
+                    $duplicateSource = 'database';
+                    $matchedRecordId = $rec['id'];
+                    $matchedInfo = "Already in Owner Data: {$rec['name']} (#{$rec['id']}) [Phone/Email]";
+                    break;
+                }
+            }
+        }
+
+        // 2. Check against previous rows within the same File
+        if (!$isDuplicate) {
+            // 2A. Exact Unit + Building Match in File
+            if ($inUnitNorm !== '' && $inBldgNorm !== '') {
+                $unitKey = $inUnitNorm . '::' . $inBldgNorm;
+                if (isset($fileUnitBldgMap[$unitKey])) {
+                    $fHit = $fileUnitBldgMap[$unitKey];
+                    $isDuplicate = true;
+                    $duplicateSource = 'file';
+                    $matchedInfo = "Duplicate in File: Row #{$fHit['row']} ({$fHit['name']}) [Same Unit in {$inBldg}]";
+                }
+            }
+
+            // 2B. Phone or Email Match within File
+            if (!$isDuplicate && (!empty($normP) || !empty($normS) || !empty($normEmail))) {
+                $matchedFileRecords = [];
+                if (!empty($normP) && isset($filePhoneRecords[$normP])) {
+                    $matchedFileRecords = array_merge($matchedFileRecords, $filePhoneRecords[$normP]);
+                }
+                if (!empty($normS) && isset($filePhoneRecords[$normS])) {
+                    $matchedFileRecords = array_merge($matchedFileRecords, $filePhoneRecords[$normS]);
+                }
+                if (!empty($normEmail) && isset($fileEmailRecords[$normEmail])) {
+                    $matchedFileRecords = array_merge($matchedFileRecords, $fileEmailRecords[$normEmail]);
+                }
+
+                foreach ($matchedFileRecords as $fRec) {
+                    if ($inBldgNorm !== '' && $fRec['bldg_norm'] !== '') {
+                        if ($inBldgNorm === $fRec['bldg_norm']) {
+                            if ($inUnitNorm !== '' && $fRec['unit_norm'] !== '' && $inUnitNorm !== $fRec['unit_norm']) {
+                                continue;
+                            }
+                            $isDuplicate = true;
+                            $duplicateSource = 'file';
+                            $matchedInfo = "Duplicate in File: Row #{$fRec['row']} ({$fRec['name']}) in {$inBldg}";
+                            break;
+                        } else {
+                            // Different building -> Not duplicate in file!
+                            continue;
+                        }
+                    } elseif ($inBldgNorm === '' && $fRec['bldg_norm'] === '') {
+                        $isDuplicate = true;
+                        $duplicateSource = 'file';
+                        $matchedInfo = "Duplicate in File: Row #{$fRec['row']} ({$fRec['name']}) [Same Phone/Email]";
+                        break;
+                    }
+                }
+            }
+        }
+
+        // If not a duplicate, record into file tracking maps for subsequent rows in the file
+        if (!$isDuplicate) {
+            $fileRec = [
+                'row' => $rowIndex,
+                'name' => $ownerName,
+                'unit' => $inUnit,
+                'building' => $inBldg,
+                'unit_norm' => $inUnitNorm,
+                'bldg_norm' => $inBldgNorm,
+            ];
+            if ($inUnitNorm !== '' && $inBldgNorm !== '') {
+                $fileUnitBldgMap[$inUnitNorm . '::' . $inBldgNorm] = $fileRec;
+            }
+            if (!empty($normP)) $filePhoneRecords[$normP][] = $fileRec;
+            if (!empty($normS)) $filePhoneRecords[$normS][] = $fileRec;
+            if (!empty($normEmail)) $fileEmailRecords[$normEmail][] = $fileRec;
+        }
+
+        return [
+            'is_duplicate' => $isDuplicate,
+            'duplicate_source' => $duplicateSource,
+            'matched_record_id' => $matchedRecordId,
+            'matched_info' => $matchedInfo,
+        ];
+    }
+
+    /**
+     * Preview and analyze CSV / Excel owner records against database duplicates before saving.
      */
     public function preview(Request $request)
     {
@@ -640,59 +807,45 @@ class OwnerDataController extends Controller
             ->select('id', 'owner_name', 'phone_number', 'mobile_number', 'email', 'property_number', 'building_name', 'property_name')
             ->get();
 
-        $dbPhoneMap = [];
-        $dbEmailMap = [];
-        $dbUnitMap = [];
+        $dbUnitBldgMap = [];
+        $dbPhoneRecords = [];
+        $dbEmailRecords = [];
 
         foreach ($existingOwnerRecords as $r) {
             $normP = $this->normalizePhone($r->mobile_number);
-            if (!empty($normP) && !isset($dbPhoneMap[$normP])) {
-                $dbPhoneMap[$normP] = [
-                    'id' => $r->id,
-                    'name' => $r->owner_name,
-                    'phone' => $r->mobile_number,
-                    'email' => $r->email,
-                ];
-            }
             $normS = $this->normalizePhone($r->phone_number);
-            if (!empty($normS) && !isset($dbPhoneMap[$normS])) {
-                $dbPhoneMap[$normS] = [
-                    'id' => $r->id,
-                    'name' => $r->owner_name,
-                    'phone' => $r->phone_number,
-                    'email' => $r->email,
-                ];
-            }
-            if (!empty($r->email)) {
-                $normEmail = mb_strtolower(trim($r->email), 'UTF-8');
-                if (!isset($dbEmailMap[$normEmail])) {
-                    $dbEmailMap[$normEmail] = [
-                        'id' => $r->id,
-                        'name' => $r->owner_name,
-                        'email' => $r->email,
-                        'phone' => $r->mobile_number ?: $r->phone_number,
-                    ];
+            $normEmail = (!empty($r->email) && str_contains($r->email, '@')) ? mb_strtolower(trim($r->email), 'UTF-8') : null;
+
+            $unit = trim((string)$r->property_number);
+            $bldg = trim((string)($r->building_name ?: $r->property_name));
+            $unitNorm = mb_strtolower($unit, 'UTF-8');
+            $bldgNorm = mb_strtolower($bldg, 'UTF-8');
+
+            $recData = [
+                'id' => $r->id,
+                'name' => $r->owner_name,
+                'unit' => $unit,
+                'building' => $bldg,
+                'unit_norm' => $unitNorm,
+                'bldg_norm' => $bldgNorm,
+            ];
+
+            if ($unitNorm !== '' && $bldgNorm !== '') {
+                $unitKey = $unitNorm . '::' . $bldgNorm;
+                if (!isset($dbUnitBldgMap[$unitKey])) {
+                    $dbUnitBldgMap[$unitKey] = $recData;
                 }
             }
-            $unitNum = trim((string)$r->property_number);
-            $bldgName = trim((string)($r->building_name ?: $r->property_name));
-            if (!empty($unitNum) && !empty($bldgName)) {
-                $unitKey = mb_strtolower($unitNum . '::' . $bldgName, 'UTF-8');
-                if (!isset($dbUnitMap[$unitKey])) {
-                    $dbUnitMap[$unitKey] = [
-                        'id' => $r->id,
-                        'name' => $r->owner_name,
-                        'unit' => $unitNum,
-                        'building' => $bldgName,
-                    ];
-                }
-            }
+
+            if (!empty($normP)) $dbPhoneRecords[$normP][] = $recData;
+            if (!empty($normS)) $dbPhoneRecords[$normS][] = $recData;
+            if (!empty($normEmail)) $dbEmailRecords[$normEmail][] = $recData;
         }
 
-        // 2. In-file duplicate trackers & duplicate counters
-        $filePhoneMap = [];
-        $fileEmailMap = [];
-        $fileUnitMap = [];
+        // 2. In-file duplicate trackers & counters
+        $fileUnitBldgMap = [];
+        $filePhoneRecords = [];
+        $fileEmailRecords = [];
 
         $duplicateCount = 0;
         $dbDuplicateCount = 0;
@@ -700,23 +853,8 @@ class OwnerDataController extends Controller
         $newCount = 0;
         $duplicatesList = [];
 
-        // 3. Fetch Master Catalogs
-        $catalogCommunities = Community::where('is_active', true)->orderBy('name')->pluck('name')->values()->all();
-        $catalogProjects = Project::where('is_active', true)->orderBy('name')->pluck('name')->values()->all();
-        $catalogPropertyTypes = PropertyType::where('is_active', true)->orderBy('name')->pluck('name')->values()->all();
-
-        $catValues = [
-            'community' => [],
-            'project' => [],
-            'property_type' => [],
-        ];
-
-        $propertyTypeKeywords = ['apartment', 'villa', 'townhouse', 'penthouse', 'duplex', 'commercial', 'office', 'plot', 'mansion'];
-
         foreach ($rows as $index => $row) {
-            $ownerName = trim((string)($row['owner_name'] ?? ''));
-            if (empty($ownerName)) $ownerName = 'Unknown Owner';
-
+            $ownerName = trim((string)($row['owner_name'] ?? 'Unknown Owner'));
             $mobilePhone = trim((string)($row['mobile_number'] ?? ''));
             $secPhone = trim((string)($row['phone_number'] ?? ''));
             $email = trim((string)($row['email'] ?? ''));
@@ -724,199 +862,42 @@ class OwnerDataController extends Controller
             $bldg = trim((string)($row['building_name'] ?? ''));
             $propName = trim((string)($row['property_name'] ?? ''));
             $area = trim((string)($row['area'] ?? ''));
-            $rawBedrooms = trim((string)($row['bedrooms'] ?? ''));
-            $rawPropType = trim((string)($row['property_type'] ?? ''));
 
-            if (!empty($rawBedrooms) && empty($rawPropType)) {
-                foreach ($propertyTypeKeywords as $kw) {
-                    if (stripos($rawBedrooms, $kw) !== false) {
-                        $rawPropType = $rawBedrooms;
-                        break;
-                    }
-                }
-            }
+            $dupCheck = $this->checkOwnerDuplicate(
+                $row,
+                $dbUnitBldgMap,
+                $dbPhoneRecords,
+                $dbEmailRecords,
+                $fileUnitBldgMap,
+                $filePhoneRecords,
+                $fileEmailRecords,
+                $index + 1
+            );
 
-            if (!empty($area)) {
-                $catValues['community'][$area] = ($catValues['community'][$area] ?? 0) + 1;
-            }
-            if (!empty($bldg)) {
-                $catValues['project'][$bldg] = ($catValues['project'][$bldg] ?? 0) + 1;
-            } elseif (!empty($propName)) {
-                $catValues['project'][$propName] = ($catValues['project'][$propName] ?? 0) + 1;
-            }
-            if (!empty($rawPropType)) {
-                $catValues['property_type'][$rawPropType] = ($catValues['property_type'][$rawPropType] ?? 0) + 1;
-            }
-
-            // Duplicate Detection
-            $normP = $this->normalizePhone($mobilePhone);
-            $normS = $this->normalizePhone($secPhone);
-            $normEmail = !empty($email) ? mb_strtolower($email, 'UTF-8') : null;
-            $unitKey = (!empty($propNum) && (!empty($bldg) || !empty($propName))) 
-                ? mb_strtolower($propNum . '::' . ($bldg ?: $propName), 'UTF-8') 
-                : null;
-
-            $isDuplicate = false;
-            $duplicateSource = null;
-            $matchedInfo = null;
-            $matchedRecordId = null;
-
-            // Check A: Database matches (Lead Pool / Owner Data)
-            if (!empty($normP) && isset($dbPhoneMap[$normP])) {
-                $isDuplicate = true;
-                $duplicateSource = 'database';
-                $dbHit = $dbPhoneMap[$normP];
-                $matchedRecordId = $dbHit['id'];
-                $matchedInfo = "Already in Owner Data: {$dbHit['name']} (#{$dbHit['id']}) [Phone: {$dbHit['phone']}]";
-            } elseif (!empty($normS) && isset($dbPhoneMap[$normS])) {
-                $isDuplicate = true;
-                $duplicateSource = 'database';
-                $dbHit = $dbPhoneMap[$normS];
-                $matchedRecordId = $dbHit['id'];
-                $matchedInfo = "Already in Owner Data: {$dbHit['name']} (#{$dbHit['id']}) [Sec Phone: {$dbHit['phone']}]";
-            } elseif (!empty($normEmail) && isset($dbEmailMap[$normEmail])) {
-                $isDuplicate = true;
-                $duplicateSource = 'database';
-                $dbHit = $dbEmailMap[$normEmail];
-                $matchedRecordId = $dbHit['id'];
-                $matchedInfo = "Already in Owner Data: {$dbHit['name']} (#{$dbHit['id']}) [Email: {$dbHit['email']}]";
-            } elseif (!empty($unitKey) && isset($dbUnitMap[$unitKey])) {
-                $isDuplicate = true;
-                $duplicateSource = 'database';
-                $dbHit = $dbUnitMap[$unitKey];
-                $matchedRecordId = $dbHit['id'];
-                $matchedInfo = "Already in Owner Data: {$dbHit['name']} (#{$dbHit['id']}) [Unit: {$dbHit['unit']} in {$dbHit['building']}]";
-            }
-            // Check B: Duplicates repeating within the uploaded file
-            elseif (!empty($normP) && isset($filePhoneMap[$normP])) {
-                $isDuplicate = true;
-                $duplicateSource = 'file';
-                $fHit = $filePhoneMap[$normP];
-                $matchedInfo = "Duplicate in File: Row #{$fHit['row']} ({$fHit['name']})";
-            } elseif (!empty($normS) && isset($filePhoneMap[$normS])) {
-                $isDuplicate = true;
-                $duplicateSource = 'file';
-                $fHit = $filePhoneMap[$normS];
-                $matchedInfo = "Duplicate in File: Row #{$fHit['row']} ({$fHit['name']})";
-            } elseif (!empty($normEmail) && isset($fileEmailMap[$normEmail])) {
-                $isDuplicate = true;
-                $duplicateSource = 'file';
-                $fHit = $fileEmailMap[$normEmail];
-                $matchedInfo = "Duplicate in File: Row #{$fHit['row']} ({$fHit['name']})";
-            } elseif (!empty($unitKey) && isset($fileUnitMap[$unitKey])) {
-                $isDuplicate = true;
-                $duplicateSource = 'file';
-                $fHit = $fileUnitMap[$unitKey];
-                $matchedInfo = "Duplicate in File: Row #{$fHit['row']} ({$fHit['name']}) [Same Unit]";
-            }
-
-            $dupData = [
-                'row_index' => $index + 1,
-                'owner_name' => $ownerName,
-                'phone' => $mobilePhone ?: $secPhone,
-                'email' => $email,
-                'property_number' => $propNum,
-                'building_name' => $bldg ?: $propName,
-                'area' => $area,
-                'is_duplicate' => $isDuplicate,
-                'duplicate_source' => $duplicateSource,
-                'matched_with' => $matchedInfo,
-                'matched_record_id' => $matchedRecordId,
-            ];
-
-            if ($isDuplicate) {
+            if ($dupCheck['is_duplicate']) {
                 $duplicateCount++;
-                if ($duplicateSource === 'database') {
+                if ($dupCheck['duplicate_source'] === 'database') {
                     $dbDuplicateCount++;
                 } else {
                     $fileDuplicateCount++;
                 }
-                $duplicatesList[] = $dupData;
+                $duplicatesList[] = [
+                    'row_index' => $index + 1,
+                    'owner_name' => $ownerName,
+                    'phone' => $mobilePhone ?: $secPhone,
+                    'email' => $email,
+                    'property_number' => $propNum,
+                    'building_name' => $bldg ?: $propName,
+                    'area' => $area,
+                    'is_duplicate' => true,
+                    'duplicate_source' => $dupCheck['duplicate_source'],
+                    'matched_with' => $dupCheck['matched_info'],
+                    'matched_record_id' => $dupCheck['matched_record_id'],
+                ];
             } else {
                 $newCount++;
-                if (!empty($normP)) $filePhoneMap[$normP] = ['row' => $index + 1, 'name' => $ownerName];
-                if (!empty($normS)) $filePhoneMap[$normS] = ['row' => $index + 1, 'name' => $ownerName];
-                if (!empty($normEmail)) $fileEmailMap[$normEmail] = ['row' => $index + 1, 'name' => $ownerName];
-                if (!empty($unitKey)) $fileUnitMap[$unitKey] = ['row' => $index + 1, 'name' => $ownerName];
             }
         }
-
-        // 4. Compute Auto-Mapped (>=80% confidence) vs Truly Unmatched (<80% confidence) for Catalogs
-        $unmatched = [
-            'community' => [],
-            'project' => [],
-            'property_type' => [],
-        ];
-        $autoMapped = [
-            'community' => [],
-            'project' => [],
-            'property_type' => [],
-        ];
-        $autoMappedLookup = [
-            'community' => [],
-            'project' => [],
-            'property_type' => [],
-        ];
-
-        $catalogsMap = [
-            'community' => $catalogCommunities,
-            'project' => $catalogProjects,
-            'property_type' => $catalogPropertyTypes,
-        ];
-
-        foreach ($catValues as $category => $values) {
-            $catalogList = $catalogsMap[$category];
-            $catalogLowerLookup = [];
-            foreach ($catalogList as $item) {
-                $catalogLowerLookup[mb_strtolower(trim($item), 'UTF-8')] = $item;
-            }
-
-            foreach ($values as $rawVal => $count) {
-                $rawLower = mb_strtolower(trim($rawVal), 'UTF-8');
-                // Exact match exists in catalog -> case-standardized
-                if (isset($catalogLowerLookup[$rawLower])) {
-                    $stdVal = $catalogLowerLookup[$rawLower];
-                    if ($stdVal !== $rawVal) {
-                        $autoMappedLookup[$category][$rawVal] = $stdVal;
-                    }
-                    continue;
-                }
-
-                $best = $this->findBestMatch($rawVal, $catalogList);
-
-                // High confidence match (>= 80%) is AUTO-MAPPED in background
-                if (!empty($best['match']) && $best['confidence'] >= 80) {
-                    $autoMapped[$category][] = [
-                        'file_value' => $rawVal,
-                        'mapped_to' => $best['match'],
-                        'confidence' => $best['confidence'],
-                        'count' => $count,
-                    ];
-                    $autoMappedLookup[$category][$rawVal] = $best['match'];
-                    continue;
-                }
-
-                // Truly ambiguous or unknown (< 80%) requires user review
-                $unmatched[$category][] = [
-                    'file_value' => $rawVal,
-                    'count' => $count,
-                    'suggested_match' => $best['match'],
-                    'confidence' => $best['confidence'],
-                ];
-            }
-        }
-
-        $hasUnmatched = (
-            count($unmatched['community']) > 0 ||
-            count($unmatched['project']) > 0 ||
-            count($unmatched['property_type']) > 0
-        );
-
-        $autoMappedCount = (
-            count($autoMapped['community']) +
-            count($autoMapped['project']) +
-            count($autoMapped['property_type'])
-        );
 
         return response()->json($this->cleanUtf8([
             'success' => true,
@@ -926,21 +907,13 @@ class OwnerDataController extends Controller
             'db_duplicate_count' => $dbDuplicateCount,
             'file_duplicate_count' => $fileDuplicateCount,
             'duplicates' => $duplicatesList,
-            'has_unmatched' => $hasUnmatched,
-            'unmatched' => $unmatched,
-            'auto_mapped' => $autoMapped,
-            'auto_mapped_lookup' => $autoMappedLookup,
-            'auto_mapped_count' => $autoMappedCount,
-            'catalogs' => [
-                'community' => $catalogCommunities,
-                'project' => $catalogProjects,
-                'property_type' => $catalogPropertyTypes,
-            ],
+            'has_unmatched' => false,
+            'unmatched' => ['community' => [], 'project' => [], 'property_type' => []],
         ]));
     }
 
     /**
-     * Bulk import owner records from CSV / array payload with value mappings and duplicate resolution.
+     * Bulk import owner records from CSV / array payload with duplicate resolution.
      */
     public function import(Request $request)
     {
@@ -968,42 +941,48 @@ class OwnerDataController extends Controller
             ->select('id', 'owner_name', 'phone_number', 'mobile_number', 'email', 'property_number', 'building_name', 'property_name')
             ->get();
 
-        $dbPhoneMap = [];
-        $dbEmailMap = [];
-        $dbUnitMap = [];
+        $dbUnitBldgMap = [];
+        $dbPhoneRecords = [];
+        $dbEmailRecords = [];
 
         foreach ($existingOwnerRecords as $r) {
             $normP = $this->normalizePhone($r->mobile_number);
-            if (!empty($normP) && !isset($dbPhoneMap[$normP])) {
-                $dbPhoneMap[$normP] = ['id' => $r->id, 'name' => $r->owner_name];
-            }
             $normS = $this->normalizePhone($r->phone_number);
-            if (!empty($normS) && !isset($dbPhoneMap[$normS])) {
-                $dbPhoneMap[$normS] = ['id' => $r->id, 'name' => $r->owner_name];
-            }
-            if (!empty($r->email)) {
-                $normEmail = mb_strtolower(trim($r->email), 'UTF-8');
-                if (!isset($dbEmailMap[$normEmail])) {
-                    $dbEmailMap[$normEmail] = ['id' => $r->id, 'name' => $r->owner_name];
+            $normEmail = (!empty($r->email) && str_contains($r->email, '@')) ? mb_strtolower(trim($r->email), 'UTF-8') : null;
+
+            $unit = trim((string)$r->property_number);
+            $bldg = trim((string)($r->building_name ?: $r->property_name));
+            $unitNorm = mb_strtolower($unit, 'UTF-8');
+            $bldgNorm = mb_strtolower($bldg, 'UTF-8');
+
+            $recData = [
+                'id' => $r->id,
+                'name' => $r->owner_name,
+                'unit' => $unit,
+                'building' => $bldg,
+                'unit_norm' => $unitNorm,
+                'bldg_norm' => $bldgNorm,
+            ];
+
+            if ($unitNorm !== '' && $bldgNorm !== '') {
+                $unitKey = $unitNorm . '::' . $bldgNorm;
+                if (!isset($dbUnitBldgMap[$unitKey])) {
+                    $dbUnitBldgMap[$unitKey] = $recData;
                 }
             }
-            $unitNum = trim((string)$r->property_number);
-            $bldgName = trim((string)($r->building_name ?: $r->property_name));
-            if (!empty($unitNum) && !empty($bldgName)) {
-                $unitKey = mb_strtolower($unitNum . '::' . $bldgName, 'UTF-8');
-                if (!isset($dbUnitMap[$unitKey])) {
-                    $dbUnitMap[$unitKey] = ['id' => $r->id, 'name' => $r->owner_name];
-                }
-            }
+
+            if (!empty($normP)) $dbPhoneRecords[$normP][] = $recData;
+            if (!empty($normS)) $dbPhoneRecords[$normS][] = $recData;
+            if (!empty($normEmail)) $dbEmailRecords[$normEmail][] = $recData;
         }
 
-        $filePhoneMap = [];
-        $fileEmailMap = [];
-        $fileUnitMap = [];
+        $fileUnitBldgMap = [];
+        $filePhoneRecords = [];
+        $fileEmailRecords = [];
 
         DB::beginTransaction();
         try {
-            // Register any newly approved catalog items into Master Settings
+            // Optional: register any new catalog items if provided
             if (!empty($newCatalogItems) && is_array($newCatalogItems)) {
                 foreach ($newCatalogItems as $newItem) {
                     $cat = $newItem['category'] ?? '';
@@ -1058,52 +1037,28 @@ class OwnerDataController extends Controller
                     }
                 }
 
-                // Check Duplicate Status
-                $normP = $this->normalizePhone($mobilePhone);
-                $normS = $this->normalizePhone($secPhone);
-                $normEmail = !empty($email) ? mb_strtolower($email, 'UTF-8') : null;
-                $unitKey = (!empty($propNum) && (!empty($building) || !empty($propName))) 
-                    ? mb_strtolower($propNum . '::' . ($building ?: $propName), 'UTF-8') 
-                    : null;
-
-                $isDuplicate = false;
-                $matchedDbId = null;
-
-                // Database Duplicate Check
-                if (!empty($normP) && isset($dbPhoneMap[$normP])) {
-                    $isDuplicate = true;
-                    $matchedDbId = $dbPhoneMap[$normP]['id'];
-                } elseif (!empty($normS) && isset($dbPhoneMap[$normS])) {
-                    $isDuplicate = true;
-                    $matchedDbId = $dbPhoneMap[$normS]['id'];
-                } elseif (!empty($normEmail) && isset($dbEmailMap[$normEmail])) {
-                    $isDuplicate = true;
-                    $matchedDbId = $dbEmailMap[$normEmail]['id'];
-                } elseif (!empty($unitKey) && isset($dbUnitMap[$unitKey])) {
-                    $isDuplicate = true;
-                    $matchedDbId = $dbUnitMap[$unitKey]['id'];
-                }
-                // File Duplicate Check
-                elseif (!empty($normP) && isset($filePhoneMap[$normP])) {
-                    $isDuplicate = true;
-                } elseif (!empty($normS) && isset($filePhoneMap[$normS])) {
-                    $isDuplicate = true;
-                } elseif (!empty($normEmail) && isset($fileEmailMap[$normEmail])) {
-                    $isDuplicate = true;
-                } elseif (!empty($unitKey) && isset($fileUnitMap[$unitKey])) {
-                    $isDuplicate = true;
-                }
+                // Check Duplicate Status using real-estate aware logic
+                $dupCheck = $this->checkOwnerDuplicate(
+                    $row,
+                    $dbUnitBldgMap,
+                    $dbPhoneRecords,
+                    $dbEmailRecords,
+                    $fileUnitBldgMap,
+                    $filePhoneRecords,
+                    $fileEmailRecords,
+                    $index + 1
+                );
 
                 $rowCategory = !empty($row['category']) ? trim((string)$row['category']) : $importCategory;
 
                 // Handle Duplicate Resolution
-                if ($isDuplicate) {
+                if ($dupCheck['is_duplicate']) {
                     if ($duplicateMode === 'skip') {
                         $skipped++;
                         continue;
                     } elseif ($duplicateMode === 'update') {
-                        if ($matchedDbId) {
-                            $existing = OwnerRecord::find($matchedDbId);
+                        if ($dupCheck['matched_record_id']) {
+                            $existing = OwnerRecord::find($dupCheck['matched_record_id']);
                             if ($existing) {
                                 $updateData = [];
                                 if (!empty($mobilePhone)) $updateData['mobile_number'] = $mobilePhone;
@@ -1127,15 +1082,17 @@ class OwnerDataController extends Controller
                     }
                 }
 
-                // Apply Value Mappings / Substitutions with Auto-Standardization Fallback
-                $area = $row['area'] ?? null;
+                // Standardize casing if exact case-insensitive match exists in catalog, otherwise preserve raw string as-is
+                $area = !empty($row['area']) ? trim((string)$row['area']) : null;
                 if (!empty($area)) {
                     if (isset($valueMappings['community'][$area])) {
                         $area = $valueMappings['community'][$area];
                     } else {
-                        $match = $this->findBestMatch($area, $fallbackComms);
-                        if (!empty($match['match']) && $match['confidence'] >= 80) {
-                            $area = $match['match'];
+                        foreach ($fallbackComms as $c) {
+                            if (strcasecmp($c, $area) === 0) {
+                                $area = $c;
+                                break;
+                            }
                         }
                     }
                 }
@@ -1144,9 +1101,11 @@ class OwnerDataController extends Controller
                     if (isset($valueMappings['project'][$building])) {
                         $building = $valueMappings['project'][$building];
                     } else {
-                        $match = $this->findBestMatch($building, $fallbackProjs);
-                        if (!empty($match['match']) && $match['confidence'] >= 80) {
-                            $building = $match['match'];
+                        foreach ($fallbackProjs as $p) {
+                            if (strcasecmp($p, $building) === 0) {
+                                $building = $p;
+                                break;
+                            }
                         }
                     }
                 }
@@ -1155,9 +1114,11 @@ class OwnerDataController extends Controller
                     if (isset($valueMappings['project'][$propName])) {
                         $propName = $valueMappings['project'][$propName];
                     } else {
-                        $match = $this->findBestMatch($propName, $fallbackProjs);
-                        if (!empty($match['match']) && $match['confidence'] >= 80) {
-                            $propName = $match['match'];
+                        foreach ($fallbackProjs as $p) {
+                            if (strcasecmp($p, $propName) === 0) {
+                                $propName = $p;
+                                break;
+                            }
                         }
                     }
                 }
@@ -1166,9 +1127,11 @@ class OwnerDataController extends Controller
                     if (isset($valueMappings['property_type'][$rawPropType])) {
                         $rawPropType = $valueMappings['property_type'][$rawPropType];
                     } else {
-                        $match = $this->findBestMatch($rawPropType, $fallbackProps);
-                        if (!empty($match['match']) && $match['confidence'] >= 80) {
-                            $rawPropType = $match['match'];
+                        foreach ($fallbackProps as $pt) {
+                            if (strcasecmp($pt, $rawPropType) === 0) {
+                                $rawPropType = $pt;
+                                break;
+                            }
                         }
                     }
                 }
@@ -1188,7 +1151,7 @@ class OwnerDataController extends Controller
                 $assignedTo = $matchedActiveUser ? $matchedActiveUser->name : null;
 
                 // Create the Owner Record (NO automatic auto-assignment; records remain unassigned for agents to claim)
-                $createdRecord = OwnerRecord::create([
+                OwnerRecord::create([
                     'property_name'   => $propName,
                     'area'            => $area,
                     'property_number' => $propNum ?: null,
@@ -1204,12 +1167,6 @@ class OwnerDataController extends Controller
                     'category'        => $rowCategory,
                     'assigned_to'     => $assignedTo,
                 ]);
-
-                // Track in file maps
-                if (!empty($normP)) $filePhoneMap[$normP] = ['id' => $createdRecord->id, 'name' => $createdRecord->owner_name];
-                if (!empty($normS)) $filePhoneMap[$normS] = ['id' => $createdRecord->id, 'name' => $createdRecord->owner_name];
-                if (!empty($normEmail)) $fileEmailMap[$normEmail] = ['id' => $createdRecord->id, 'name' => $createdRecord->owner_name];
-                if (!empty($unitKey)) $fileUnitMap[$unitKey] = ['id' => $createdRecord->id, 'name' => $createdRecord->owner_name];
 
                 $imported++;
             }

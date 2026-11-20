@@ -3156,6 +3156,21 @@ An enterprise-grade, high-density Real Estate CRM built for **FS Advisory (Dubai
       - **Live Diagnostic Test Console**: Allows administrators to input optional `test_event_code` from Meta Events Manager, click **"Send Test Event to Meta"**, and receive immediate visual confirmation displaying `HTTP 200 Accepted`, `Events Received: 1`, and trace ID.
       - **Audit Status & Health**: Live timestamp of last event dispatched and expandable payload audit panel.
 
+- **226 — Owner Data Streamlined 1-Click Import & Multi-Property Investor Duplicate Engine (`OwnerDataController.php`, `owner-data/page.tsx`)**:
+  - **Removal of Forced Catalog Standardization Mapping Step**:
+    - Removed the manual Catalog Standardization / Value Mapping accordion and dropdown mapping options from the Owner Data import modal ([`owner-data/page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/owner-data/page.tsx)).
+    - Eliminates false-positive fuzzy matching (which previously defaulted unique projects like *"Palmiera 1"* to unrelated catalog items like *"Palm Beach Towers"*).
+    - All incoming values for Property Name, Building Name, Area, Bedrooms, and Property Type are preserved directly as raw strings as formatted in the uploaded file, standardizing casing only when an exact case-insensitive match exists in master catalogs.
+    - Large files (500 to 2,000+ records) now import in 1 click without any manual field mapping interruptions.
+  - **Real Estate Multi-Property Investor Duplicate Engine Upgrade**:
+    - Upgraded duplicate detection in [`OwnerDataController.php`](file:///d:/FSadvisory-crm/backend/app/Http/Controllers/Api/OwnerDataController.php) (`preview` and `import` methods) with real estate domain awareness.
+    - **Previous Behavior**: Any row matching an existing phone number or email was automatically flagged as a duplicate, causing an investor's properties in Project B to be dropped/skipped if they already owned a property in Project A.
+    - **Upgraded Real Estate Logic**:
+      - **True Duplicate**: Flagged only when both the contact identifier (phone/email) AND property identifier (same Unit Number + same Building/Project) match an existing record or an earlier row within the file.
+      - **Multi-Property Investor Portfolio**: When the contact phone/email matches but the Building/Project is different, or the unit number within the same building is distinct, the record is recognized as an additional property asset and imported cleanly.
+  - **Data Isolation Guarantee**:
+    - Re-verified that Owner Data is stored and managed strictly in its dedicated `owner_records` database table, remaining completely isolated from external marketing leads in the `contacts` table until converted into active pipeline deals.
+
 ## ⚙️ Installation & Running Instructions
 
 ### 1. Database (MySQL RDBMS)
