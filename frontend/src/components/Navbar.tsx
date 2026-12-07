@@ -19,6 +19,7 @@ import {
 
 import NotificationBell from './NotificationBell';
 import ContactDrawer from './ContactDrawer';
+import MyEmailSettingsModal from './MyEmailSettingsModal';
 
 const ROUTE_HEADINGS: Record<string, { title: string; subtitle: string }> = {
   '/': {
@@ -108,18 +109,29 @@ export default function Navbar({ title, subtitle, onSearch, actions, teamSelecto
   const [mounted, setMounted] = useState(false);
   const [drawerContact, setDrawerContact] = useState<any | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isMyEmailModalOpen, setIsMyEmailModalOpen] = useState(false);
   const [currentUser, setCurrentUser] = useState<{
     name: string;
     email: string;
     role: string;
     initials: string;
+    email_configured?: boolean;
   } | null>(null);
 
   // Determine dynamic heading
+  const isTelesales = Boolean(
+    currentUser && (
+      (currentUser.role || '').toLowerCase().includes('telesales')
+    )
+  );
+
   let currentTitle = title;
   let currentSubtitle = subtitle;
   if (!currentTitle) {
-    if (pathname && ROUTE_HEADINGS[pathname]) {
+    if (pathname === '/' && isTelesales) {
+      currentTitle = 'My Queue';
+      currentSubtitle = 'Priority Inbound & Telesales Calling Execution Desk';
+    } else if (pathname && ROUTE_HEADINGS[pathname]) {
       currentTitle = ROUTE_HEADINGS[pathname].title;
       currentSubtitle = ROUTE_HEADINGS[pathname].subtitle;
     } else if (pathname?.startsWith('/opportunities/')) {
@@ -154,6 +166,7 @@ export default function Navbar({ title, subtitle, onSearch, actions, teamSelecto
             email: u.email || '',
             role: u.role ? (u.role.includes('·') ? u.role : `${u.role} · FS Advisory`) : 'FS Advisory',
             initials: computedInitials,
+            email_configured: !!u.email_configured,
           });
         }
       } catch (e) {
@@ -320,6 +333,29 @@ export default function Navbar({ title, subtitle, onSearch, actions, teamSelecto
 
               {/* Navigation Items */}
               <div className="py-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsDropdownOpen(false);
+                    setIsMyEmailModalOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-4 py-2 text-slate-700 hover:bg-[#FAF8F5] hover:text-[#081428] transition-colors cursor-pointer text-left"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Mail className="w-4 h-4 text-[#C9A84C]" />
+                    <span>My Email Settings</span>
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                      currentUser.email_configured
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-amber-100 text-amber-700'
+                    }`}
+                  >
+                    {currentUser.email_configured ? 'Ready' : 'Setup'}
+                  </span>
+                </button>
+
                 <Link
                   href="/users"
                   onClick={() => setIsDropdownOpen(false)}
@@ -366,6 +402,12 @@ export default function Navbar({ title, subtitle, onSearch, actions, teamSelecto
         }}
       />
     )}
+
+    {/* Personal Email Settings Modal */}
+    <MyEmailSettingsModal
+      isOpen={isMyEmailModalOpen}
+      onClose={() => setIsMyEmailModalOpen(false)}
+    />
   </>
   );
 }

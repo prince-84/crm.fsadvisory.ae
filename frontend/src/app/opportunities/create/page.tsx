@@ -3,6 +3,8 @@
 import { useState, useEffect } from 'react';
 import Navbar from '@/components/Navbar';
 import Sidebar from '@/components/Sidebar';
+import AccessDenied from '@/components/AccessDenied';
+import { hasPermission } from '@/lib/permissions';
 import SearchableSelect from '@/components/SearchableSelect';
 import { fetchApi } from '@/lib/api';
 import { 
@@ -109,6 +111,11 @@ export default function CreateOpportunityPage() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   useEffect(() => {
     fetchApi('/contacts').then((res) => {
@@ -163,6 +170,18 @@ export default function CreateOpportunityPage() {
     value: String(c.id),
     label: `👤 ${c.name} (${c.phone}) — ${c.nationality || 'Emirati'} · Source: ${c.source || 'Database'}`,
   }));
+
+  if (mounted && !hasPermission('deals.create')) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] text-[#1A1A1A] flex font-['Poppins',sans-serif]">
+        <Sidebar />
+        <div className="flex-1 pl-56 flex flex-col min-w-0">
+          <Navbar />
+          <AccessDenied moduleName="Create Opportunity" requiredPermission="deals.create" />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-[#1A1A1A] flex">

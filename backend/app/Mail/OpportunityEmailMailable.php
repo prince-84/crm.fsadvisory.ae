@@ -25,6 +25,8 @@ class OpportunityEmailMailable extends Mailable
     public ?string $agentPhone;
     public array $propertyDetails;
     public array $uploadedAttachments;
+    public ?string $fromAddressOverride;
+    public ?string $fromNameOverride;
 
     /**
      * Create a new message instance.
@@ -38,7 +40,9 @@ class OpportunityEmailMailable extends Mailable
         string $agentEmail,
         ?string $agentPhone = null,
         array $propertyDetails = [],
-        array $uploadedAttachments = []
+        array $uploadedAttachments = [],
+        ?string $fromAddressOverride = null,
+        ?string $fromNameOverride = null
     ) {
         $this->opportunity = $opportunity;
         $this->clientName = $clientName;
@@ -49,6 +53,8 @@ class OpportunityEmailMailable extends Mailable
         $this->agentPhone = $agentPhone;
         $this->propertyDetails = $propertyDetails;
         $this->uploadedAttachments = $uploadedAttachments;
+        $this->fromAddressOverride = $fromAddressOverride;
+        $this->fromNameOverride = $fromNameOverride;
     }
 
     /**
@@ -57,8 +63,8 @@ class OpportunityEmailMailable extends Mailable
     public function envelope(): Envelope
     {
         $settings = EmailSetting::current();
-        $fromAddress = $settings->mail_from_address ?: 'notifications@crm.fsadvisory.ae';
-        $fromName = "{$this->agentName} — FS Advisory Dubai";
+        $fromAddress = $this->fromAddressOverride ?: ($settings->mail_from_address ?: 'notifications@crm.fsadvisory.ae');
+        $fromName = $this->fromNameOverride ?: "{$this->agentName} — FS Advisory Dubai";
 
         return new Envelope(
             from: new Address($fromAddress, $fromName),

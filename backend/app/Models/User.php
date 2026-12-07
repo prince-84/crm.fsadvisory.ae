@@ -37,6 +37,12 @@ class User extends Authenticatable
         'password',
         'api_token',
         'api_token_last_used_at',
+        'smtp_host',
+        'smtp_port',
+        'smtp_scheme',
+        'smtp_username',
+        'smtp_password',
+        'smtp_from_name',
     ];
 
     /**
@@ -47,10 +53,12 @@ class User extends Authenticatable
     protected $hidden = [
         'password',
         'remember_token',
+        'smtp_password',
     ];
 
     protected $appends = [
         'effective_permissions',
+        'email_configured',
     ];
 
     /**
@@ -71,6 +79,8 @@ class User extends Authenticatable
             'today_assigned_count' => 'integer',
             'last_assigned_at' => 'datetime',
             'permissions' => 'array',
+            'smtp_port' => 'integer',
+            'smtp_password' => 'encrypted',
         ];
     }
 
@@ -274,5 +284,38 @@ class User extends Authenticatable
             'api_token_last_used_at' => now(),
         ]);
         return $token;
+    }
+
+    /**
+     * Whether this user has configured personal SMTP email credentials.
+     */
+    public function hasEmailConfigured(): bool
+    {
+        return !empty($this->smtp_username) && !empty($this->smtp_password);
+    }
+
+    public function getEmailConfiguredAttribute(): bool
+    {
+        return $this->hasEmailConfigured();
+    }
+
+    /**
+     * Apply this user's personal SMTP credentials into Laravel's runtime mail config.
+     */
+    public function applyUserSmtpConfig(): void
+    {
+        $companyDefaults = EmailSetting::current();
+
+        config([
+            'mail.default' => 'smtp',
+            'mail.mailers.smtp.transport' => 'smtp',
+            'mail.mailers.smtp.host' => $this->smtp_host ?: $companyDefaults->mail_host,
+            'mail.mailers.smtp.port' => (int) ($this->smtp_port ?: $companyDefaults->mail_port),
+            'mail.mailers.smtp.scheme' => ($this->smtp_host ? $this->smtp_scheme : ($this->smtp_scheme ?: $companyDefaults->mail_scheme)) ?: null,
+            'mail.mailers.smtp.username' => $this->smtp_username,
+            'mail.mailers.smtp.password' => $this->smtp_password,
+            'mail.from.address' => $this->smtp_username,
+            'mail.from.name' => $this->smtp_from_name ?: "{$this->name} — FS Advisory Dubai",
+        ]);
     }
 }

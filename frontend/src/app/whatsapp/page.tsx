@@ -207,7 +207,13 @@ export default function WhatsAppPage() {
   }, []);
   // State
   const [channels, setChannels] = useState<any[]>([]);
-  const [selectedChannelId, setSelectedChannelId] = useState<string>('all');
+  const [selectedChannelId, setSelectedChannelId] = useState<string>('');
+  const selectedChannelIdRef = useRef<string>('');
+  const hasInitializedChannel = useRef(false);
+
+  useEffect(() => {
+    selectedChannelIdRef.current = selectedChannelId;
+  }, [selectedChannelId]);
 
   const connectedChannelsCount = useMemo(() => {
     return channels.filter((c) => c.status === 'connected').length;
@@ -359,9 +365,9 @@ export default function WhatsAppPage() {
   const selectedChatIdRef = useRef<number | null>(null);
 
   // Load Channels on mount
+  // Initial Load: fetch channels first (which sets the default channel), then chats load cleanly without 'all' flicker
   useEffect(() => {
     loadChannels(false);
-    loadChats(true);
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const phone = params.get('phone');
@@ -376,21 +382,25 @@ export default function WhatsAppPage() {
 
   // Reload chats immediately when account channel is changed
   useEffect(() => {
+    if (!selectedChannelId) return;
     loadChats(false, selectedChannelId);
   }, [selectedChannelId, unreadOnly]);
 
   // Poll chats & active messages in background without resetting UI
   useEffect(() => {
+    if (!selectedChannelId) return;
     const interval = setInterval(() => {
-      loadChats(false);
+      loadChats(false, selectedChannelIdRef.current);
       // Poll gateway status securely (direct on localhost, or via Laravel proxy on Vercel HTTPS)
       fetchGateway('/api/status')
         .then((st) => {
           if (st?.status) {
-            setGatewayStatus(st.status);
-            if (st.status === 'disconnected' || st.status === 'qr_ready') {
-              loadChannels(false);
-            }
+            setGatewayStatus((prev) => {
+              if (prev !== st.status) {
+                loadChannels(false);
+              }
+              return st.status;
+            });
           }
         })
         .catch(() => {
@@ -436,46 +446,52 @@ export default function WhatsAppPage() {
     return () => clearInterval(timer);
   }, [isQrModalOpen]);
 
-  // Fast-poll gateway while QR modal is open if QR image has not loaded yet
+  // Poll gateway every 4 seconds while QR modal is open so rotated QR refs update immediately
   useEffect(() => {
-    if (!isQrModalOpen || (qrImageData && isRealQr)) return;
+    if (!isQrModalOpen) return;
 
+    const targetChanId = qrChannelId || (selectedChannelId !== 'all' ? selectedChannelId : '');
     const pollInterval = setInterval(async () => {
       try {
-        let st = await fetchGateway('/api/qr');
-        if (!st?.qr_image && !st?.qr_code && st?.status !== 'connected') {
-          st = await fetchApi('/whatsapp/gateway/qr').catch(() => null);
+        const q = targetChanId ? `?channel_id=${encodeURIComponent(String(targetChanId))}` : '';
+        const st = await fetchApi(`/whatsapp/gateway/qr${q}`).catch(() => null);
+        if (!st) return;
+
+        if (st.status) setQrGatewayStatus(st.status);
+        if (st.user) setQrConnectedUser(st.user);
+
+        if (st.status === 'connected') {
+          setQrImageData('');
+          setQrCodeData('');
+          setIsRealQr(false);
+          return;
         }
-        if (st?.qr_image || st?.qr_code) {
-          if (st.qr_image) setQrImageData(st.qr_image);
-          if (st.qr_code) setQrCodeData(st.qr_code);
+
+        if (st.qr_image) {
+          setQrImageData((prev) => (prev !== st.qr_image ? st.qr_image : prev));
           setIsRealQr(true);
-          if (st.status) setQrGatewayStatus(st.status);
+          if (st.expires_in) setQrTimer(st.expires_in);
+        }
+        if (st.qr_code) {
+          setQrCodeData((prev) => (prev !== st.qr_code ? st.qr_code : prev));
+          setIsRealQr(true);
         }
       } catch (_) {}
-    }, 2000);
+    }, 4000);
 
     return () => clearInterval(pollInterval);
-  }, [isQrModalOpen, qrImageData, isRealQr]);
+  }, [isQrModalOpen, qrChannelId, selectedChannelId]);
 
-  // Unified Gateway Caller: Direct on HTTP/Localhost, or via Laravel Proxy on HTTPS/Vercel
+  // Unified Gateway Caller: Always routes securely through Laravel API proxy (attaches X-Gateway-Secret & session)
   const fetchGateway = async (path: string, options: any = {}) => {
-    const isSafeDirect = typeof window !== 'undefined' && 
-      (window.location.protocol === 'http:' || (GATEWAY_URL.startsWith('https:') && !GATEWAY_URL.includes('127.0.0.1')));
-    
-    if (isSafeDirect) {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2000);
-        const res = await fetch(`${GATEWAY_URL}${path}`, { ...options, signal: controller.signal });
-        clearTimeout(timeoutId);
-        if (res.ok) return await res.json();
-      } catch (_) {}
-    }
-    // Fallback securely through Laravel API proxy (works 100% on Vercel HTTPS without mixed content blocks)
     try {
-      const proxyPath = `/whatsapp/gateway${path.replace('/api', '')}`;
-      return await fetchApi(proxyPath, options);
+      const cleanSub = path.replace(/^\/api/, '');
+      const activeChan = qrChannelId || (selectedChannelId !== 'all' ? selectedChannelId : '');
+      const sep = cleanSub.includes('?') ? '&' : '?';
+      const withChan = activeChan && !cleanSub.includes('channel_id=')
+        ? `${cleanSub}${sep}channel_id=${encodeURIComponent(String(activeChan))}`
+        : cleanSub;
+      return await fetchApi(`/whatsapp/gateway${withChan}`, options);
     } catch (_) {
       return null;
     }
@@ -497,7 +513,8 @@ export default function WhatsAppPage() {
         : ['super admin', 'agency owner', 'owner', 'ceo', 'admin'].includes((activeUser?.role || '').toLowerCase());
       setIsSuperAdmin(isSuper);
 
-      // If regular user (non-super-admin), lock selection to their own channel
+      // On initial load: lock non-super-admins to their own channel, and default Super Admin to their own channel too
+      // (Super Admin can still switch to any agent or 'All Accounts' via the top dropdown)
       if (!isSuper && chList.length > 0) {
         const myChan = data.current_user_channel
           || chList.find((c: any) => c.user_id === activeUser?.id || c.agent_name?.toLowerCase() === activeUser?.name?.toLowerCase())
@@ -505,6 +522,18 @@ export default function WhatsAppPage() {
         if (myChan?.id) {
           setSelectedChannelId(String(myChan.id));
         }
+        hasInitializedChannel.current = true;
+      } else if (isSuper && !hasInitializedChannel.current && chList.length > 0) {
+        const myChan = data.current_user_channel
+          || chList.find((c: any) => c.user_id === activeUser?.id || c.agent_name?.toLowerCase() === activeUser?.name?.toLowerCase());
+        if (myChan?.id) {
+          selectedChannelIdRef.current = String(myChan.id);
+          setSelectedChannelId(String(myChan.id));
+        } else {
+          selectedChannelIdRef.current = 'all';
+          setSelectedChannelId('all');
+        }
+        hasInitializedChannel.current = true;
       }
 
       try {
@@ -689,13 +718,17 @@ export default function WhatsAppPage() {
   };
 
   const loadChats = async (showSpinner = false, channelIdOverride?: string) => {
+    const activeChId = channelIdOverride !== undefined ? channelIdOverride : selectedChannelIdRef.current;
+    if (!activeChId) return;
     if (showSpinner) setLoading(true);
     try {
-      const activeChId = channelIdOverride !== undefined ? channelIdOverride : selectedChannelId;
       let endpoint = `/whatsapp/chats?channel_id=${activeChId}`;
       if (unreadOnly) endpoint += '&unread_only=true';
 
       const data = await fetchApi(endpoint);
+      // Discard stale response if user switched channels while request was in flight
+      if (String(selectedChannelIdRef.current) !== String(activeChId)) return;
+
       const chatList = data.chats || [];
       setChats(chatList);
 
@@ -760,7 +793,7 @@ export default function WhatsAppPage() {
     } catch (e) {
       console.error('Failed to load chats', e);
     } finally {
-      if (showSpinner) setLoading(false);
+      setLoading(false);
     }
   };
 
@@ -976,7 +1009,8 @@ export default function WhatsAppPage() {
     const duration = recordingSeconds;
 
     recorder.onstop = async () => {
-      const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/ogg' });
+      const mimeType = recorder.mimeType || 'audio/webm';
+      const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
       audioChunksRef.current = [];
 
       if (streamRef.current) {
@@ -984,8 +1018,16 @@ export default function WhatsAppPage() {
         streamRef.current = null;
       }
 
+      if (audioBlob.size === 0) {
+        setSending(false);
+        return;
+      }
+
       // Convert to Base64
       const reader = new FileReader();
+      reader.onerror = () => {
+        setSending(false);
+      };
       reader.readAsDataURL(audioBlob);
       reader.onloadend = async () => {
         const base64Audio = reader.result as string;
@@ -1019,9 +1061,8 @@ export default function WhatsAppPage() {
 
         setSending(true);
         try {
-          const res = await fetch(`${API_BASE_URL}/whatsapp/chats/${targetChatId}/send`, {
+          const data = await fetchApi(`/whatsapp/chats/${targetChatId}/send`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               text: voiceText,
               media_type: 'audio',
@@ -1029,8 +1070,7 @@ export default function WhatsAppPage() {
               media_url: base64Audio,
             }),
           });
-          const data = await res.json();
-          if (data.success && data.message) {
+          if (data?.success && data?.message) {
             setMessages((prev) =>
               prev.map((m) => (m.id === tempVoiceId || m.message_id === tempVoiceId ? data.message : m))
             );
@@ -1114,6 +1154,9 @@ export default function WhatsAppPage() {
           }
 
           if (data?.status === 'connected') {
+            setQrImageData('');
+            setQrCodeData('');
+            setIsRealQr(false);
             // ONLY auto-close if this connection occurred AFTER opening the modal (genuine new scan!)
             // If it was already connected before opening, do NOT false-close or show success popup
             if (!wasConnectedOnOpenRef.current) {
@@ -1126,7 +1169,7 @@ export default function WhatsAppPage() {
                   method: 'POST',
                   body: JSON.stringify({
                     phone_number: data.user?.phone,
-                    platform: 'whatsapp-web.js (Puppeteer)',
+                    platform: 'Baileys Multi-Device',
                   }),
                 });
               } catch (_) {}
@@ -1241,16 +1284,14 @@ export default function WhatsAppPage() {
     setQrImageData('');
     setQrCodeData('');
     setIsRealQr(false);
-    wasConnectedOnOpenRef.current = (qrGatewayStatus === 'connected' || gatewayStatus === 'connected');
+    wasConnectedOnOpenRef.current = false;
     setIsQrModalOpen(true);
 
-    // 1. Fetch live guaranteed-fresh gateway QR first (direct or via Laravel proxy)
+    // 1. Fetch live guaranteed-fresh gateway QR first (via Laravel proxy)
     try {
-      let data = await fetchGateway('/api/qr');
-      if (!data?.qr_image && !data?.qr_code && data?.status !== 'connected') {
-        data = await fetchApi('/whatsapp/gateway/qr').catch(() => null);
-      }
+      let data = await fetchApi(`/whatsapp/gateway/qr${targetId ? `?channel_id=${encodeURIComponent(String(targetId))}` : ''}`).catch(() => null);
       if (data?.status === 'connected') {
+        wasConnectedOnOpenRef.current = true;
         setQrGatewayStatus('connected');
         setGatewayStatus('connected');
         if (data.user) setQrConnectedUser(data.user);
@@ -1301,10 +1342,11 @@ export default function WhatsAppPage() {
 
     // 1. Fetch gateway QR (forced fresh reload if manual click or timer expiry)
     try {
-      let data = await fetchGateway(forceLogout ? '/api/qr?force=1' : '/api/qr');
-      if (!data?.qr_image && !data?.qr_code && data?.status !== 'connected') {
-        data = await fetchApi('/whatsapp/gateway/qr').catch(() => null);
-      }
+      const cid = qrChannelId || (selectedChannelId !== 'all' ? selectedChannelId : '');
+      const qs = new URLSearchParams();
+      if (cid) qs.set('channel_id', String(cid));
+      if (forceLogout) qs.set('force', '1');
+      let data = await fetchApi(`/whatsapp/gateway/qr${qs.toString() ? `?${qs.toString()}` : ''}`).catch(() => null);
       if (data?.status === 'connected') {
         setQrGatewayStatus('connected');
         setGatewayStatus('connected');
@@ -1525,7 +1567,12 @@ export default function WhatsAppPage() {
                     value={selectedChannelId}
                     onChange={(e) => {
                       const val = e.target.value;
+                      selectedChannelIdRef.current = val;
                       setSelectedChannelId(val);
+                      setChats([]);
+                      setSelectedChat(null);
+                      selectedChatIdRef.current = null;
+                      setMessages([]);
                       if (val !== 'all') {
                         const targetCh = channels.find((c) => String(c.id) === String(val));
                         if (targetCh && targetCh.status !== 'connected') {
@@ -1536,12 +1583,15 @@ export default function WhatsAppPage() {
                     }}
                     className="bg-transparent text-white text-[11px] font-bold focus:outline-none cursor-pointer pr-1"
                   >
-                    <option value="all" className="bg-[#081428]">All Accounts ({channels.length}) (Admin View)</option>
-                    {channels.map((ch) => (
-                      <option key={ch.id} value={ch.id} className="bg-[#081428]">
-                        {ch.agent_name} ({ch.status === 'connected' ? `🟢 ${ch.phone_number || 'Online'}` : '⚪ Disconnected - Click to Scan'})
-                      </option>
-                    ))}
+                    {channels.map((ch) => {
+                      const isMyAccount = currentUser?.name && ch.agent_name?.toLowerCase() === currentUser.name.toLowerCase();
+                      return (
+                        <option key={ch.id} value={ch.id} className="bg-[#081428]">
+                          {ch.agent_name}{isMyAccount ? ' [My Account]' : ''} ({ch.status === 'connected' ? `🟢 ${ch.phone_number || 'Online'}` : '⚪ Disconnected - Click to Scan'})
+                        </option>
+                      );
+                    })}
+                    <option value="all" className="bg-[#081428]">All Team Accounts (Combined · {channels.length})</option>
                   </select>
                 </div>
               ) : (

@@ -4,7 +4,12 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\OwnerRecord;
+use App\Models\OwnerFolder;
+use App\Models\OwnerActivity;
 use App\Models\OwnerCategory;
+use App\Models\Contact;
+use App\Models\Opportunity;
+use App\Models\Activity;
 use App\Models\Community;
 use App\Models\Project;
 use App\Models\PropertyType;
@@ -18,13 +23,14 @@ use Illuminate\Support\Facades\Validator;
 class OwnerDataController extends Controller
 {
     /**
-     * Clear cached stats, filter options, and categories when data changes.
+     * Clear cached stats, filter options, categories, and smart folders when data changes.
      */
     public static function clearOwnerCache()
     {
         Cache::forget('owner_data_kpi_stats');
         Cache::forget('owner_data_filter_options');
         Cache::forget('owner_data_categories');
+        Cache::forget('owner_data_smart_folders');
     }
 
     /**
@@ -70,6 +76,136 @@ class OwnerDataController extends Controller
             'success' => true,
             'message' => "Category '{$catName}' added successfully!",
             'category' => $category,
+        ]);
+    }
+
+    /**
+     * Get community/area smart folders summary with record counts and statistics.
+     */
+    public function getFolders(Request $request)
+    {
+        $search = trim($request->get('search', ''));
+        $authUser = $request->user();
+        $roleLower = strtolower($authUser->role ?? '');
+        $isSuper = $authUser && (
+            $authUser->is_super_user ||
+            in_array($roleLower, ['superadmin', 'admin', 'manager', 'sales manager', 'sales_manager']) ||
+            $authUser->hasPermission('owner_data.view_all') ||
+            $authUser->hasPermission('*')
+        );
+
+        // 1. Uploaded Folders (Created automatically when Excel/CSV is uploaded)
+        $uploadedFoldersQuery = OwnerFolder::withCount([
+            'records as total_properties',
+            'records as total_assigned' => fn($q) => $q->whereNotNull('assigned_to')->where('assigned_to', '!=', '')->where('assigned_to', '!=', 'Unassigned'),
+            'records as total_unassigned' => fn($q) => $q->where(fn($sub) => $sub->whereNull('assigned_to')->orWhere('assigned_to', '')->orWhere('assigned_to', 'Unassigned')),
+            'records as converted_count' => fn($q) => $q->where('status', 'converted'),
+        ])->latest('created_at');
+
+        if (!$isSuper && $authUser) {
+            $userName = $authUser->name;
+            $uploadedFoldersQuery->where(function ($q) use ($userName) {
+                $q->where('assigned_to', $userName)
+                  ->orWhereHas('records', fn($rq) => $rq->where('assigned_to', $userName));
+            });
+        }
+
+        $uploadedFolders = $uploadedFoldersQuery->get()
+            ->filter(fn($f) => (int)$f->total_properties > 0)
+            ->map(function ($f) {
+            return [
+                'folder_id' => $f->id,
+                'area_name' => $f->name,
+                'file_name' => $f->file_name,
+                'assigned_to' => $f->assigned_to,
+                'created_by' => $f->created_by,
+                'is_uploaded_folder' => true,
+                'is_unassigned_area' => false,
+                'total_properties' => (int)$f->total_properties,
+                'total_owners' => (int)$f->total_properties,
+                'total_assigned' => (int)$f->total_assigned,
+                'total_unassigned' => (int)$f->total_unassigned,
+                'converted_count' => (int)$f->converted_count,
+                'total_buildings' => 0,
+                'latest_updated_at' => $f->updated_at?->toIso8601String(),
+                'created_at' => $f->created_at?->toIso8601String(),
+            ];
+        });
+
+        // 2. Legacy Community / Area Folders for un-foldered records (folder_id IS NULL)
+        $areaFolders = Cache::remember('owner_data_smart_folders', 300, function () {
+            $areasData = OwnerRecord::whereNull('folder_id')->selectRaw("
+                area,
+                COUNT(*) as total_properties,
+                COUNT(DISTINCT owner_name) as total_owners,
+                COUNT(CASE WHEN assigned_to IS NOT NULL AND assigned_to != '' AND assigned_to != 'Unassigned' THEN 1 END) as total_assigned,
+                COUNT(CASE WHEN assigned_to IS NULL OR assigned_to = '' OR assigned_to = 'Unassigned' THEN 1 END) as total_unassigned,
+                COUNT(DISTINCT building_name) as total_buildings,
+                MAX(created_at) as latest_created_at,
+                MAX(updated_at) as latest_updated_at
+            ")
+            ->groupBy('area')
+            ->orderByDesc('total_properties')
+            ->get();
+
+            $grouped = [];
+            foreach ($areasData as $item) {
+                $rawArea = trim((string)$item->area);
+                $areaName = !empty($rawArea) ? $rawArea : 'General / Unspecified Area';
+                $isUnassigned = ($areaName === 'General / Unspecified Area');
+
+                if (!isset($grouped[$areaName])) {
+                    $grouped[$areaName] = [
+                        'folder_id' => null,
+                        'area_name' => $areaName,
+                        'is_uploaded_folder' => false,
+                        'is_unassigned_area' => $isUnassigned,
+                        'total_properties' => (int)$item->total_properties,
+                        'total_owners' => (int)$item->total_owners,
+                        'total_assigned' => (int)$item->total_assigned,
+                        'total_unassigned' => (int)$item->total_unassigned,
+                        'total_buildings' => (int)$item->total_buildings,
+                        'latest_updated_at' => $item->latest_updated_at,
+                    ];
+                } else {
+                    $grouped[$areaName]['total_properties'] += (int)$item->total_properties;
+                    $grouped[$areaName]['total_owners'] += (int)$item->total_owners;
+                    $grouped[$areaName]['total_assigned'] += (int)$item->total_assigned;
+                    $grouped[$areaName]['total_unassigned'] += (int)$item->total_unassigned;
+                    $grouped[$areaName]['total_buildings'] += (int)$item->total_buildings;
+                }
+            }
+
+            return collect(array_values($grouped));
+        });
+
+        $folders = $uploadedFolders->concat($areaFolders)->values();
+
+        if (!empty($search)) {
+            $s = mb_strtolower($search, 'UTF-8');
+            $folders = $folders->filter(function ($f) use ($s) {
+                return str_contains(mb_strtolower($f['area_name'], 'UTF-8'), $s);
+            })->values();
+        }
+
+        $totalPropertiesOverall = (int)$folders->sum('total_properties');
+        $totalOwnersOverall = (int)$folders->sum('total_owners');
+        $totalAssignedOverall = (int)$folders->sum('total_assigned');
+        $totalUnassignedOverall = (int)$folders->sum('total_unassigned');
+
+        return response()->json([
+            'success' => true,
+            'total_folders' => $folders->count(),
+            'total_properties' => $totalPropertiesOverall,
+            'total_owners' => $totalOwnersOverall,
+            'folders' => $folders,
+            'stats' => [
+                'total' => $totalPropertiesOverall,
+                'assigned' => $totalAssignedOverall,
+                'unassigned' => $totalUnassignedOverall,
+                'areas_count' => $folders->count(),
+                'deleted' => 0,
+            ],
         ]);
     }
 
@@ -229,17 +365,63 @@ class OwnerDataController extends Controller
             $query = OwnerRecord::query();
         }
 
+        $query->withCount('activities')->with(['activities' => fn($q) => $q->latest()->limit(5)]);
+
+        // Folder Filter
+        if ($request->filled('folder_id')) {
+            $query->where('folder_id', $request->folder_id);
+        }
+
+        // Agent Scoping & Filter
+        $authUser = $request->user();
+        $roleLower = strtolower($authUser->role ?? '');
+        $isSuper = $authUser && (
+            $authUser->is_super_user ||
+            in_array($roleLower, ['superadmin', 'admin', 'manager', 'sales manager', 'sales_manager']) ||
+            $authUser->hasPermission('owner_data.view_all') ||
+            $authUser->hasPermission('*')
+        );
+
+        if (!$isSuper && $authUser) {
+            $query->where(function ($q) use ($authUser) {
+                $q->where('assigned_to', $authUser->name)
+                  ->orWhereNull('assigned_to')
+                  ->orWhere('assigned_to', '')
+                  ->orWhere('assigned_to', 'Unassigned');
+            });
+        } elseif ($request->filled('assigned_to') && $request->assigned_to !== 'all') {
+            if ($request->assigned_to === 'unassigned') {
+                $query->where(fn($q) => $q->whereNull('assigned_to')->orWhere('assigned_to', '')->orWhere('assigned_to', 'Unassigned'));
+            } else {
+                $query->where('assigned_to', $request->assigned_to);
+            }
+        }
+
         // Search query
         if ($request->filled('search')) {
             $query->search($request->search);
         }
 
-        // Area Filter (Supports Multi or Single)
+        // Area Filter (Supports Multi or Single + Smart Folder General / Unspecified Area)
         if ($request->has('area') && !empty($request->area) && $request->area !== 'all') {
             $areas = is_array($request->area) ? $request->area : explode(',', $request->area);
             $areas = array_filter(array_map('trim', $areas));
             if (!empty($areas)) {
-                $query->whereIn('area', $areas);
+                $hasUnspecified = in_array('General / Unspecified Area', $areas) || in_array('__unspecified__', $areas);
+                $specifiedAreas = array_values(array_filter($areas, fn($a) => $a !== 'General / Unspecified Area' && $a !== '__unspecified__'));
+
+                $query->where(function ($q) use ($hasUnspecified, $specifiedAreas) {
+                    if (!empty($specifiedAreas)) {
+                        $q->whereIn('area', $specifiedAreas);
+                    }
+                    if ($hasUnspecified) {
+                        if (!empty($specifiedAreas)) {
+                            $q->orWhereNull('area')->orWhere('area', '');
+                        } else {
+                            $q->whereNull('area')->orWhere('area', '');
+                        }
+                    }
+                });
             }
         }
 
@@ -934,6 +1116,34 @@ class OwnerDataController extends Controller
             return response()->json(['success' => false, 'message' => 'No import rows provided'], 400);
         }
 
+        $folderName = trim((string)($request->input('folder_name') ?: $request->input('file_name') ?: ('Upload ' . now()->format('Y-m-d H:i'))));
+        $folderFileName = trim((string)($request->input('file_name') ?: $folderName));
+        $folderAssignedTo = trim((string)$request->input('assigned_to', '')) ?: null;
+
+        // Clean up any stale 0-record folders with this name (e.g. from aborted/deleted imports)
+        OwnerFolder::withTrashed()
+            ->whereRaw('LOWER(name) = ?', [mb_strtolower($folderName, 'UTF-8')])
+            ->whereDoesntHave('records')
+            ->forceDelete();
+
+        $folderExists = OwnerFolder::whereRaw('LOWER(name) = ?', [mb_strtolower($folderName, 'UTF-8')])
+            ->has('records')
+            ->exists();
+        if ($folderExists) {
+            return response()->json([
+                'success' => false,
+                'message' => "Folder '{$folderName}' already exists! Please change the Folder Name before importing.",
+            ], 422);
+        }
+
+        $folder = OwnerFolder::create([
+            'name' => $folderName,
+            'file_name' => $folderFileName,
+            'assigned_to' => $folderAssignedTo,
+            'created_by' => $request->user()?->name ?: 'Admin',
+            'total_records' => 0,
+        ]);
+
         $imported = 0;
         $skipped = 0;
         $updated = 0;
@@ -1153,10 +1363,11 @@ class OwnerDataController extends Controller
                     });
                 }
 
-                $assignedTo = $matchedActiveUser ? $matchedActiveUser->name : null;
+                $assignedTo = $matchedActiveUser ? $matchedActiveUser->name : $folderAssignedTo;
 
-                // Create the Owner Record (NO automatic auto-assignment; records remain unassigned for agents to claim)
+                // Create the Owner Record linked to the uploaded folder
                 OwnerRecord::create([
+                    'folder_id'       => $folder->id,
                     'property_name'   => $propName,
                     'area'            => $area,
                     'property_number' => $propNum ?: null,
@@ -1175,15 +1386,17 @@ class OwnerDataController extends Controller
 
                 $imported++;
             }
+            $folder->update(['total_records' => $imported]);
             DB::commit();
             static::clearOwnerCache();
 
             return response()->json($this->cleanUtf8([
                 'success'  => true,
-                'message'  => "Successfully imported {$imported} owner records!",
+                'message'  => "Successfully imported {$imported} owner records into folder '{$folder->name}'!",
                 'imported' => $imported,
                 'skipped'  => $skipped,
                 'updated'  => $updated,
+                'folder'   => $folder,
             ]));
         } catch (\Exception $e) {
             DB::rollBack();
@@ -1299,6 +1512,309 @@ class OwnerDataController extends Controller
             'message' => $msg,
             'claimed_count' => $claimedCount,
             'skipped_count' => $skippedCount,
+        ]);
+    }
+
+    /**
+     * Get all logged activities / comments for an owner record.
+     */
+    public function getActivities($id)
+    {
+        $record = OwnerRecord::withTrashed()->findOrFail($id);
+        $activities = OwnerActivity::where('owner_record_id', $record->id)
+            ->latest()
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'activities' => $activities,
+        ]);
+    }
+
+    /**
+     * Log a call outcome, note, or status change on an owner record.
+     */
+    public function logActivity(Request $request, $id)
+    {
+        $authUser = $request->user();
+        $record = OwnerRecord::findOrFail($id);
+
+        $validated = $request->validate([
+            'type' => 'nullable|string|max:50',
+            'call_outcome' => 'nullable|string|max:100',
+            'status' => 'nullable|string|max:50',
+            'description' => 'nullable|string|max:2000',
+        ]);
+
+        $type = $validated['type'] ?? 'call';
+        $outcome = $validated['call_outcome'] ?? null;
+        $desc = trim((string)($validated['description'] ?? ''));
+
+        if (empty($desc) && empty($outcome)) {
+            return response()->json(['error' => 'Please enter a comment or select an activity outcome.'], 422);
+        }
+
+        $userName = $authUser ? $authUser->name : 'Agent';
+
+        $activity = OwnerActivity::create([
+            'owner_record_id' => $record->id,
+            'user_name' => $userName,
+            'type' => $type,
+            'call_outcome' => $outcome,
+            'description' => $desc ?: ($outcome ? "Call outcome logged: {$outcome}" : 'Activity logged'),
+        ]);
+
+        if (!empty($validated['status'])) {
+            $record->status = $validated['status'];
+        }
+
+        if (!empty($outcome)) {
+            $record->call_outcome = $outcome;
+            $lower = strtolower($outcome);
+            if (in_array($lower, ['unanswered', 'no answer', 'wrong number', 'dnc', 'not interested'])) {
+                $record->status = $lower === 'dnc' ? 'dnc' : ($lower === 'wrong number' ? 'invalid' : 'unanswered');
+            } elseif (in_array($lower, ['qualified', 'converted'])) {
+                $record->status = 'converted';
+            } elseif (in_array($lower, ['answered', 'interested', 'callback', 'follow-up'])) {
+                $record->status = 'active';
+            }
+        }
+
+        if (empty($record->assigned_to) || $record->assigned_to === 'Unassigned') {
+            $record->assigned_to = $userName;
+        }
+
+        $record->save();
+        static::clearOwnerCache();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Activity logged successfully.',
+            'activity' => $activity,
+            'record' => $record->fresh(['activities'])->loadCount('activities'),
+        ]);
+    }
+
+    /**
+     * Convert an OwnerRecord into a CRM Contact & Seller/Landlord Opportunity (+ Lead button).
+     * For Tele Sales agents (or qualify_only=true), creates/links the Contact WITHOUT creating an Opportunity,
+     * staging it for Qualification & Sales Manager/Agent assignment.
+     */
+    public function convertToLead(Request $request, $id)
+    {
+        $authUser = $request->user();
+        $record = OwnerRecord::findOrFail($id);
+        $userName = $authUser ? $authUser->name : 'Agent';
+
+        $roleLower = strtolower($authUser->role ?? '');
+        $deptLower = strtolower($authUser->department ?? '');
+        $isTelesales = str_contains($roleLower, 'tele') || str_contains($deptLower, 'tele');
+        $qualifyOnly = $isTelesales || $request->boolean('qualify_only', false) || $request->input('create_opportunity') === false;
+
+        $phone = $record->mobile_number ?: $record->phone_number;
+        $contact = null;
+
+        if (!empty($phone)) {
+            $norm = $this->normalizePhone($phone);
+            if (strlen($norm) >= 7) {
+                $contact = Contact::where('phone', 'like', "%{$norm}")
+                    ->orWhere('secondary_phone', 'like', "%{$norm}")
+                    ->first();
+            }
+        }
+
+        if (!$contact) {
+            $words = preg_split('/\s+/', trim($record->owner_name ?: 'Owner'));
+            $initials = strtoupper(substr($words[0] ?? 'O', 0, 1) . substr($words[1] ?? '', 0, 1));
+            $contact = Contact::create([
+                'name' => $record->owner_name ?: 'Property Owner',
+                'initials' => $initials ?: 'PO',
+                'phone' => $phone ?: ('+971-' . rand(500000000, 599999999)),
+                'secondary_phone' => $record->phone_number && $record->phone_number !== $phone ? $record->phone_number : null,
+                'email' => $record->email ?: null,
+                'nationality' => null,
+                'source' => 'Owner Data',
+                'lead_type' => 'Hot',
+                'assigned_to' => $record->assigned_to ?: $userName,
+                'assigned_at' => now(),
+                'state' => 'assigned',
+                'next_action' => "Follow up with Owner ({$record->building_name} {$record->property_number})",
+                'next_action_due_at' => now()->addHours(24),
+                'sla_status' => 'on_track',
+            ]);
+        }
+
+        if ($qualifyOnly) {
+            // Tele Sales flow: Do NOT create an Opportunity or mark OwnerRecord converted/logged yet!
+            // Wait until QualifyLeadModal is actually submitted.
+            $contactArray = $contact->toArray();
+            $contactArray['owner_specs'] = [
+                'lead_type' => 'seller_landlord',
+                'sub_type' => 'seller',
+                'property_type' => $record->property_type ?: '',
+                'community' => $record->area ?: '',
+                'project' => $record->building_name ?: '',
+                'bedrooms' => $record->bedrooms ?: '',
+                'notes' => trim("{$record->building_name} {$record->property_number} ({$record->area})"),
+            ];
+
+            return response()->json([
+                'success' => true,
+                'qualify_only' => true,
+                'message' => "Owner '{$record->owner_name}' ready for Qualification & Sales Manager/Agent assignment.",
+                'contact' => $contactArray,
+                'opportunity' => null,
+            ]);
+        }
+
+        $opp = Opportunity::create([
+            'contact_id' => $contact->id,
+            'opportunity_type' => 'seller',
+            'stage' => 'qualified',
+            'temperature' => 'hot',
+            'current_owner_name' => $record->assigned_to ?: $userName,
+            'originating_agent_name' => $userName,
+            'next_action' => "Owner Listing Consultation — {$record->building_name}",
+            'next_action_due_at' => now()->addHours(24),
+            'sla_status' => 'on_track',
+            'is_orphaned' => false,
+            'key_requirement' => trim("{$record->property_type} | {$record->bedrooms} | {$record->area} | {$record->building_name} Unit {$record->property_number}"),
+        ]);
+
+        Activity::create([
+            'contact_id' => $contact->id,
+            'opportunity_id' => $opp->id,
+            'user_name' => $userName,
+            'type' => 'qualification',
+            'description' => "🏆 Converted from Owner Data (#{$record->id}) by {$userName}.",
+        ]);
+
+        OwnerActivity::create([
+            'owner_record_id' => $record->id,
+            'user_name' => $userName,
+            'type' => 'conversion',
+            'call_outcome' => 'Converted',
+            'description' => "🏆 Converted to CRM Lead & Opportunity #{$opp->id} by {$userName}.",
+        ]);
+
+        $record->status = 'converted';
+        $record->call_outcome = 'Converted';
+        if (empty($record->assigned_to) || $record->assigned_to === 'Unassigned') {
+            $record->assigned_to = $userName;
+        }
+        $record->save();
+        static::clearOwnerCache();
+
+        return response()->json([
+            'success' => true,
+            'qualify_only' => false,
+            'message' => "Owner '{$record->owner_name}' converted to Lead & Opportunity #{$opp->id}!",
+            'contact' => $contact,
+            'opportunity' => $opp,
+            'record' => $record->fresh(['activities'])->loadCount('activities'),
+        ]);
+    }
+
+    /**
+     * Delete an uploaded OwnerFolder and all its OwnerRecord rows.
+     */
+    public function deleteFolder(Request $request, $id)
+    {
+        $folder = OwnerFolder::findOrFail($id);
+        $folderName = $folder->name;
+
+        $deletedRecords = OwnerRecord::where('folder_id', $folder->id)->delete();
+        $folder->delete();
+        static::clearOwnerCache();
+
+        return response()->json([
+            'success' => true,
+            'message' => "Folder '{$folderName}' and {$deletedRecords} record(s) deleted.",
+            'deleted_records' => $deletedRecords,
+        ]);
+    }
+
+    /**
+     * Delete all un-foldered OwnerRecord rows belonging to a specific legacy Area card.
+     */
+    public function deleteFolderByArea(Request $request)
+    {
+        $areaName = trim((string)$request->input('area_name', ''));
+        if (empty($areaName)) {
+            return response()->json(['success' => false, 'message' => 'Area name is required.'], 422);
+        }
+
+        $query = OwnerRecord::whereNull('folder_id');
+        if ($areaName === 'General / Unspecified Area') {
+            $query->where(fn($q) => $q->whereNull('area')->orWhere('area', ''));
+        } else {
+            $query->where('area', $areaName);
+        }
+
+        $deletedRecords = $query->delete();
+        static::clearOwnerCache();
+
+        return response()->json([
+            'success' => true,
+            'message' => "Folder '{$areaName}' and {$deletedRecords} record(s) deleted.",
+            'deleted_records' => $deletedRecords,
+        ]);
+    }
+
+    /**
+     * Assign an entire uploaded OwnerFolder (and all its records) to an Agent.
+     */
+    public function assignFolder(Request $request, $id)
+    {
+        $folder = OwnerFolder::findOrFail($id);
+        $assignedTo = trim((string)$request->input('assigned_to', ''));
+        $finalAssignee = ($assignedTo === '' || strtolower($assignedTo) === 'unassigned') ? null : $assignedTo;
+
+        $folder->assigned_to = $finalAssignee;
+        $folder->save();
+
+        $updatedCount = OwnerRecord::where('folder_id', $folder->id)->update(['assigned_to' => $finalAssignee]);
+        static::clearOwnerCache();
+
+        return response()->json([
+            'success' => true,
+            'message' => $finalAssignee
+                ? "Folder '{$folder->name}' ({$updatedCount} records) assigned to {$finalAssignee}!"
+                : "Folder '{$folder->name}' ({$updatedCount} records) returned to Unassigned Pool.",
+            'folder' => $folder,
+            'updated_count' => $updatedCount,
+        ]);
+    }
+
+    /**
+     * Assign all un-foldered OwnerRecord rows in a legacy Area card to an Agent.
+     */
+    public function assignFolderByArea(Request $request)
+    {
+        $areaName = trim((string)$request->input('area_name', ''));
+        if (empty($areaName)) {
+            return response()->json(['success' => false, 'message' => 'Area name is required.'], 422);
+        }
+
+        $assignedTo = trim((string)$request->input('assigned_to', ''));
+        $finalAssignee = ($assignedTo === '' || strtolower($assignedTo) === 'unassigned') ? null : $assignedTo;
+
+        $query = OwnerRecord::whereNull('folder_id');
+        if ($areaName === 'General / Unspecified Area') {
+            $query->where(fn($q) => $q->whereNull('area')->orWhere('area', ''));
+        } else {
+            $query->where('area', $areaName);
+        }
+
+        $updatedCount = $query->update(['assigned_to' => $finalAssignee]);
+        static::clearOwnerCache();
+
+        return response()->json([
+            'success' => true,
+            'message' => $finalAssignee
+                ? "Area '{$areaName}' ({$updatedCount} records) assigned to {$finalAssignee}!"
+                : "Area '{$areaName}' ({$updatedCount} records) returned to Unassigned Pool.",
+            'updated_count' => $updatedCount,
         ]);
     }
 }

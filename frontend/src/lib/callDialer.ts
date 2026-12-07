@@ -341,6 +341,7 @@ export async function launch3cxCallDialog(options: DialOptions): Promise<boolean
         <div>
           <label class="block text-[#081428] font-bold mb-1">Call Outcome Status</label>
           <select id="swal-call-outcome" class="w-full p-2.5 bg-[#FAF8F5] border border-[#E8E4DC] rounded text-xs text-[#081428] font-medium focus:ring-2 focus:ring-[#C8A147] focus:outline-none cursor-pointer">
+            <option value="Qualified">⭐ Qualified (Handover to Sales Manager)</option>
             <option value="Interested">Interested (🟢 Positive response)</option>
             <option value="Callback">Callback (🟡 Client requested call later)</option>
             <option value="Follow-up">Follow-up (🔵 Regular pipeline nurturing)</option>

@@ -24,7 +24,8 @@ import {
   Building2,
   ShieldCheck,
   Flame,
-  Database
+  Database,
+  CalendarClock
 } from 'lucide-react';
 import { fetchApi } from '@/lib/api';
 import { isSuperUser, refreshCurrentUser, hasPermission } from '@/lib/permissions';
@@ -97,6 +98,13 @@ function SidebarInner() {
     return hasPermission(permission);
   };
 
+  const isTelesales = Boolean(
+    currentUser && (
+      (currentUser.role || '').toLowerCase().includes('telesales') ||
+      (currentUser.department || '').toLowerCase().includes('telesales')
+    )
+  );
+
   const sections = [
     {
       title: 'COMMAND CENTER',
@@ -107,10 +115,17 @@ function SidebarInner() {
     {
       title: 'SALES',
       items: [
-        { key: 'leads', name: 'Leads', href: '/', icon: Flame, permission: 'leads.view' },
+        { 
+          key: isTelesales ? 'queue' : 'leads', 
+          name: isTelesales ? 'My Queue' : 'Leads', 
+          href: '/', 
+          icon: isTelesales ? ListOrdered : Flame, 
+          permission: 'leads.view' 
+        },
+        { key: 'follow_ups', name: 'Follow Ups', href: '/follow-ups', icon: CalendarClock, permission: 'leads.view' },
         { key: 'owner_data', name: 'Owner Data', href: '/owner-data', icon: Building2, permission: 'owner_data.view' },
         { key: 'lead_pool', name: 'Lead Pool', href: '/lead-pool', icon: Database, permission: 'lead_pool.view' },
-        { key: 'opportunities', name: 'Opportunities', href: '/opportunities', icon: Briefcase, permission: 'deals.view' },
+        ...(!isTelesales ? [{ key: 'opportunities', name: 'Opportunities', href: '/opportunities', icon: Briefcase, permission: 'deals.view' }] : []),
         { key: 'appointments', name: 'Appointments', href: '/calendar', icon: CalendarDays, permission: 'queue.calendar' },
         { key: 'recordings', name: 'Recordings', href: '/recordings', icon: Mic, permission: 'calls.listen_recordings' },
         { key: 'whatsapp', name: 'WhatsApp Web', href: '/whatsapp', icon: MessageSquare, badge: 'Live', permission: 'whatsapp.view' },
@@ -162,7 +177,7 @@ function SidebarInner() {
               {visibleItems.map((item) => {
                 let isActive = false;
                 if (item.href === '/') {
-                  isActive = pathname === '/';
+                  isActive = pathname === '/' || (isTelesales && pathname === '/queue');
                 } else if (item.href.includes('?')) {
                   const [itemPath, itemQuery] = item.href.split('?');
                   const itemTab = new URLSearchParams(itemQuery).get('tab');

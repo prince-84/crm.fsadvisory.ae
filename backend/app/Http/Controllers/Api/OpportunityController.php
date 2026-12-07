@@ -24,6 +24,11 @@ class OpportunityController extends Controller
 {
     public function index(Request $request)
     {
+        $authUser = $request->user();
+        if ($authUser && !$authUser->hasPermission('deals.view')) {
+            return response()->json(['message' => 'Forbidden: You do not have permission to view opportunities.'], 403);
+        }
+
         $query = Opportunity::with([
             'contact', 
             'buyerQualification',
@@ -164,8 +169,13 @@ class OpportunityController extends Controller
         ]);
     }
 
-    public function show($id)
+    public function show(Request $request, $id)
     {
+        $authUser = $request->user();
+        if ($authUser && !$authUser->hasPermission('deals.view')) {
+            return response()->json(['message' => 'Forbidden: You do not have permission to view opportunities.'], 403);
+        }
+
         if (!is_numeric($id) || (int)$id <= 0) {
             return response()->json([
                 'success' => false,
@@ -196,6 +206,10 @@ class OpportunityController extends Controller
 
     public function store(Request $request)
     {
+        $authUser = $request->user();
+        if ($authUser && !$authUser->hasPermission('deals.create')) {
+            return response()->json(['message' => 'Forbidden: You do not have permission to create opportunities.'], 403);
+        }
         $validated = $request->validate([
             'contact_id' => 'nullable|exists:contacts,id',
             'owner_record_id' => 'nullable|exists:owner_records,id',
@@ -789,6 +803,15 @@ class OpportunityController extends Controller
      */
     public function sendEmail(Request $request, $id)
     {
+        $user = $request->user();
+        if (!$user || !$user->hasEmailConfigured()) {
+            return response()->json([
+                'success' => false,
+                'code'    => 'EMAIL_NOT_CONFIGURED',
+                'message' => 'Your personal email is not configured. Please connect your email credentials in My Email Settings to send emails from Opportunities.',
+            ], 422);
+        }
+
         $validated = $request->validate([
             'recipient_email' => 'required|email',
             'subject'         => 'required|string|max:255',
@@ -804,18 +827,10 @@ class OpportunityController extends Controller
         ])->findOrFail($id);
 
         $clientName = $opportunity->contact ? $opportunity->contact->name : 'Valued Client';
-        $ownerName = $opportunity->current_owner_name ?: 'Faraz Shafi';
-
-        // Resolve Agent User profile
-        $agentUser = User::where('name', $ownerName)->first();
-        $emailSetting = EmailSetting::current();
-        $domain = $emailSetting->default_domain ?: 'fsadvisory.ae';
-
-        $agentEmail = $agentUser && !empty($agentUser->email)
-            ? $agentUser->email
-            : strtolower(preg_replace('/[^a-zA-Z0-9]/', '', explode(' ', $ownerName)[0])) . '@' . $domain;
-
-        $agentPhone = $agentUser?->phone ?? '+971 4 000 0000';
+        $ownerName = $user->name;
+        $agentEmail = $user->smtp_username;
+        $agentPhone = $user->phone ?? '+971 4 000 0000';
+        $fromName = $user->smtp_from_name ?: "{$user->name} — FS Advisory Dubai";
 
         // Prepare property specification details
         $bQual = $opportunity->buyerQualification;
@@ -848,7 +863,7 @@ class OpportunityController extends Controller
             }
         }
 
-        $emailSetting->applyToRuntimeConfig();
+        $user->applyUserSmtpConfig();
 
         try {
             Mail::to($validated['recipient_email'])->send(
@@ -861,7 +876,9 @@ class OpportunityController extends Controller
                     $agentEmail,
                     $agentPhone,
                     $propertyDetails,
-                    $uploadedAttachments
+                    $uploadedAttachments,
+                    $agentEmail,
+                    $fromName
                 )
             );
 

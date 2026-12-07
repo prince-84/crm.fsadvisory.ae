@@ -47,6 +47,8 @@ class AuthController extends Controller
                         'initials' => $user->initials,
                         'permissions' => $user->effective_permissions,
                         'is_active' => $user->is_active,
+                        'email_configured' => $user->hasEmailConfigured(),
+                        'smtp_username' => $user->smtp_username,
                     ],
                 ]);
             }
@@ -93,6 +95,8 @@ class AuthController extends Controller
                 'initials' => $user->initials,
                 'permissions' => $user->effective_permissions,
                 'is_active' => $user->is_active,
+                'email_configured' => $user->hasEmailConfigured(),
+                'smtp_username' => $user->smtp_username,
             ],
         ]);
     }
@@ -204,6 +208,8 @@ class AuthController extends Controller
                 'initials' => $user->initials,
                 'permissions' => $user->effective_permissions,
                 'is_active' => $user->is_active,
+                'email_configured' => $user->hasEmailConfigured(),
+                'smtp_username' => $user->smtp_username,
             ],
         ]);
     }

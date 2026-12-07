@@ -123,4 +123,179 @@ class EmailSettingsController extends Controller
             ], 500);
         }
     }
+
+    /**
+     * Get logged-in user's personal SMTP email settings + company server defaults
+     */
+    public function getMyEmailSettings(Request $request)
+    {
+        $user = $request->user();
+        if (!$user) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated'], 401);
+        }
+
+        $defaults = EmailSetting::current();
+
+        return response()->json([
+            'success' => true,
+            'email_configured' => $user->hasEmailConfigured(),
+            'settings' => [
+                'smtp_username' => $user->smtp_username ?: $user->email,
+                'smtp_from_name' => $user->smtp_from_name ?: "{$user->name} — FS Advisory Dubai",
+                'smtp_host' => $user->smtp_host ?: $defaults->mail_host,
+                'smtp_port' => $user->smtp_port ?: $defaults->mail_port,
+                'smtp_scheme' => $user->smtp_scheme !== null ? $user->smtp_scheme : ($defaults->mail_scheme ?: ''),
+                'has_password' => !empty($user->smtp_password),
+                'smtp_password_masked' => !empty($user->smtp_password) ? '••••••••••••' : '',
+            ],
+            'defaults' => [
+                'mail_host' => $defaults->mail_host,
+                'mail_port' => $defaults->mail_port,
+                'mail_scheme' => $defaults->mail_scheme ?: '',
+            ],
+        ]);
+    }
+
+    /**
+     * Save logged-in user's personal SMTP email credentials
+     */
+    public function saveMyEmailSettings(Request $request)
+    {
+        $user = $request->user();
+        if (!$user) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated'], 401);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'smtp_username'  => 'required|email|max:255',
+            'smtp_password'  => 'nullable|string',
+            'smtp_from_name' => 'nullable|string|max:255',
+            'smtp_host'      => 'nullable|string|max:255',
+            'smtp_port'      => 'nullable|integer|min:1|max:65535',
+            'smtp_scheme'    => 'nullable|string|in:smtps,tls,ssl,null,',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+                'errors'  => $validator->errors(),
+            ], 422);
+        }
+
+        $newPassword = $request->input('smtp_password');
+        $hasExistingPassword = !empty($user->smtp_password);
+        $isNewPassword = !empty($newPassword) && !str_starts_with($newPassword, '•••');
+
+        if (!$hasExistingPassword && !$isNewPassword) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please enter your email password or app password to connect your account.',
+            ], 422);
+        }
+
+        $updateData = [
+            'smtp_username'  => trim($request->input('smtp_username')),
+            'smtp_from_name' => trim($request->input('smtp_from_name', '')) ?: "{$user->name} — FS Advisory Dubai",
+            'smtp_host'      => trim($request->input('smtp_host', '')) ?: null,
+            'smtp_port'      => $request->filled('smtp_port') ? (int) $request->input('smtp_port') : null,
+            'smtp_scheme'    => $request->input('smtp_scheme') ?: null,
+        ];
+
+        if ($isNewPassword) {
+            $updateData['smtp_password'] = $newPassword;
+        }
+
+        $user->update($updateData);
+        $freshUser = $user->fresh();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Your personal email credentials have been saved!',
+            'email_configured' => $freshUser->hasEmailConfigured(),
+            'smtp_username' => $freshUser->smtp_username,
+        ]);
+    }
+
+    /**
+     * Send a test email strictly using the logged-in user's personal SMTP credentials
+     */
+    public function testMyEmailSettings(Request $request)
+    {
+        $user = $request->user();
+        if (!$user) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated'], 401);
+        }
+
+        $request->validate([
+            'recipient_email' => 'required|email',
+        ]);
+
+        if (!$user->hasEmailConfigured()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please save your email credentials first before running a connection test.',
+            ], 422);
+        }
+
+        $recipient = $request->input('recipient_email');
+        $user->applyUserSmtpConfig();
+        $fromAddress = $user->smtp_username;
+        $fromName = $user->smtp_from_name ?: "{$user->name} — FS Advisory Dubai";
+        $defaults = EmailSetting::current();
+        $host = $user->smtp_host ?: $defaults->mail_host;
+        $port = $user->smtp_port ?: $defaults->mail_port;
+
+        try {
+            Mail::raw(
+                "Hello,\n\nThis is a personal email connection test from FS Advisory Real Estate CRM.\n\n" .
+                "• Advisor: {$user->name}\n" .
+                "• Sender Email: {$fromAddress}\n" .
+                "• SMTP Host: {$host}:{$port}\n\n" .
+                "Timestamp: " . now()->toDateTimeString() . " GST\n\n" .
+                "— FS Advisory CRM",
+                function ($message) use ($recipient, $fromAddress, $fromName) {
+                    $message->to($recipient)
+                            ->from($fromAddress, $fromName)
+                            ->subject("FS Advisory CRM — Personal Email Connection Verified");
+                }
+            );
+
+            return response()->json([
+                'success' => true,
+                'message' => "Test email sent from {$fromAddress} to {$recipient}!",
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => "SMTP Delivery Failed: " . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Disconnect / clear logged-in user's personal SMTP credentials
+     */
+    public function clearMyEmailSettings(Request $request)
+    {
+        $user = $request->user();
+        if (!$user) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated'], 401);
+        }
+
+        $user->update([
+            'smtp_host'      => null,
+            'smtp_port'      => null,
+            'smtp_scheme'    => null,
+            'smtp_username'  => null,
+            'smtp_password'  => null,
+            'smtp_from_name' => null,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Personal email disconnected. Opportunity email sending is now disabled for your account.',
+            'email_configured' => false,
+        ]);
+    }
 }

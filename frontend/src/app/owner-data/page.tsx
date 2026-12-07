@@ -44,7 +44,11 @@ import {
   CheckCircle2,
   ArrowLeft,
   ArrowRight,
-  GripVertical
+  GripVertical,
+  Folder,
+  FolderOpen,
+  Table2,
+  LayoutGrid
 } from 'lucide-react';
 import Link from 'next/link';
 import { hasPermission, refreshCurrentUser, isSuperUser, getCurrentUser } from '@/lib/permissions';
@@ -55,6 +59,7 @@ import DateRangePicker, { DateRangeValue } from '@/components/DateRangePicker';
 import MultiCheckboxDropdown from '@/components/MultiCheckboxDropdown';
 import SearchableSelect from '@/components/SearchableSelect';
 import PhoneInput from '@/components/PhoneInput';
+import OwnerSheetPopupModal from '@/components/OwnerSheetPopupModal';
 
 interface OwnerRecord {
   id: number;
@@ -71,9 +76,31 @@ interface OwnerRecord {
   category?: string | null;
   notes: string | null;
   status: string;
+  call_outcome?: string | null;
+  folder_id?: number | null;
+  activities_count?: number;
+  activities?: any[];
   assigned_to?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface SmartFolder {
+  folder_id?: number | null;
+  area_name: string;
+  file_name?: string | null;
+  assigned_to?: string | null;
+  created_by?: string | null;
+  is_uploaded_folder?: boolean;
+  is_unassigned_area: boolean;
+  total_properties: number;
+  total_owners: number;
+  total_assigned: number;
+  total_unassigned: number;
+  converted_count?: number;
+  total_buildings: number;
+  top_buildings?: string[];
+  latest_updated_at: string | null;
 }
 
 interface ColumnConfig {
@@ -309,6 +336,20 @@ export default function OwnerDataPage() {
   const [selectedPropertyTypes, setSelectedPropertyTypes] = useState<string[]>([]);
   const [selectedBedrooms, setSelectedBedrooms] = useState<string[]>([]);
   const [dateRange, setDateRange] = useState<DateRangeValue>({ from: '', to: '', preset: 'all' });
+
+  // Smart Community Folders & Google Sheet View Mode State
+  const [viewMode, setViewMode] = useState<'folders' | 'sheet'>('folders');
+  const [activeFolder, setActiveFolder] = useState<string | null>(null);
+  const [activeFolderId, setActiveFolderId] = useState<number | null>(null);
+  const [folders, setFolders] = useState<SmartFolder[]>([]);
+  const [foldersLoading, setFoldersLoading] = useState(false);
+  const [folderSearchQuery, setFolderSearchQuery] = useState('');
+
+  // Image 2 Popup Modal & Upload Folder State
+  const [popupIndex, setPopupIndex] = useState<number>(-1);
+  const [importFolderName, setImportFolderName] = useState<string>('');
+  const [importFileName, setImportFileName] = useState<string>('');
+  const [importAssignedTo, setImportAssignedTo] = useState<string>('');
 
   // Columns Visibility & Reordering State (Persisted in localStorage & database)
   const [columnsDropdownOpen, setColumnsDropdownOpen] = useState(false);
@@ -604,7 +645,12 @@ export default function OwnerDataPage() {
   };
 
   // Fetch Owner Data
-  const loadRecords = async (page = currentPage, limit = perPage) => {
+  const loadRecords = async (
+    page = currentPage,
+    limit = perPage,
+    overrideAreas?: string[],
+    overrideFolderId?: number | null
+  ) => {
     setLoading(true);
     try {
       const params = new URLSearchParams({
@@ -614,9 +660,13 @@ export default function OwnerDataPage() {
         sort_order: sortOrder,
       });
 
+      const areasToUse = overrideAreas !== undefined ? overrideAreas : selectedAreas;
+      const folderIdToUse = overrideFolderId !== undefined ? overrideFolderId : activeFolderId;
+
+      if (folderIdToUse) params.append('folder_id', String(folderIdToUse));
       if (searchQuery.trim()) params.append('search', searchQuery.trim());
       if (selectedCategory && selectedCategory !== 'all') params.append('category', selectedCategory);
-      if (selectedAreas.length > 0) params.append('area', selectedAreas.join(','));
+      if (areasToUse.length > 0) params.append('area', areasToUse.join(','));
       if (selectedPropertyTypes.length > 0) params.append('property_type', selectedPropertyTypes.join(','));
       if (selectedBedrooms.length > 0) params.append('bedrooms', selectedBedrooms.join(','));
       if (dateRange.from) params.append('date_from', dateRange.from);
@@ -650,22 +700,195 @@ export default function OwnerDataPage() {
     }
   };
 
+  // Smart Community Folders Fetch & Navigation Handlers
+  const loadFolders = async (search = folderSearchQuery) => {
+    setFoldersLoading(true);
+    try {
+      const q = search ? `?search=${encodeURIComponent(search)}` : '';
+      const res = await fetchApi(`/owner-data/folders${q}`);
+      if (res && res.success && Array.isArray(res.folders)) {
+        setFolders(res.folders);
+        if (res.stats) {
+          setStats(res.stats);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load smart folders:', err);
+    } finally {
+      setFoldersLoading(false);
+    }
+  };
+
   useEffect(() => {
-    loadRecords(1, perPage);
+    loadFolders();
+    fetchApi('/users')
+      .then((res) => {
+        const list = Array.isArray(res) ? res : (res?.data || res?.users || []);
+        setActiveAgents(list.filter((u: any) => u.is_active !== false));
+      })
+      .catch(() => {});
+  }, []);
+
+  const filteredFolders = useMemo(() => {
+    if (!folderSearchQuery.trim()) return folders;
+    const q = folderSearchQuery.toLowerCase();
+    return folders.filter((f) => f.area_name.toLowerCase().includes(q));
+  }, [folders, folderSearchQuery]);
+
+  const handleOpenFolder = (folderOrArea: SmartFolder | string | null) => {
+    if (folderOrArea && typeof folderOrArea === 'object') {
+      if (folderOrArea.folder_id) {
+        setActiveFolder(folderOrArea.area_name);
+        setActiveFolderId(folderOrArea.folder_id);
+        setCurrentPage(1);
+        setSelectedAreas([]);
+        setViewMode('sheet');
+        loadRecords(1, perPage, [], folderOrArea.folder_id);
+        return;
+      }
+      const areaName = folderOrArea.area_name;
+      setActiveFolder(areaName);
+      setActiveFolderId(null);
+      setCurrentPage(1);
+      const newAreas = areaName ? [areaName] : [];
+      setSelectedAreas(newAreas);
+      setViewMode('sheet');
+      loadRecords(1, perPage, newAreas, null);
+      return;
+    }
+
+    const areaName = typeof folderOrArea === 'string' ? folderOrArea : null;
+    setActiveFolder(areaName);
+    setActiveFolderId(null);
+    setCurrentPage(1);
+    const newAreas = areaName ? [areaName] : [];
+    setSelectedAreas(newAreas);
+    setViewMode('sheet');
+    loadRecords(1, perPage, newAreas, null);
+  };
+
+  const handleBackToFolders = () => {
+    setActiveFolder(null);
+    setActiveFolderId(null);
+    setSelectedAreas([]);
+    setViewMode('folders');
+    loadFolders();
+  };
+
+  const handleDeleteFolder = async (folder: SmartFolder, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const res = await Swal.fire({
+      icon: 'warning',
+      title: `Delete Folder "${folder.area_name}"?`,
+      text: `This will remove this folder and all ${folder.total_properties.toLocaleString()} owner record(s) inside it.`,
+      showCancelButton: true,
+      confirmButtonText: 'Yes, Delete Folder',
+      confirmButtonColor: '#dc2626',
+    });
+
+    if (!res.isConfirmed) return;
+
+    try {
+      if (folder.folder_id) {
+        await fetchApi(`/owner-data/folders/${folder.folder_id}`, { method: 'DELETE' });
+      } else {
+        await fetchApi('/owner-data/folders/delete-by-area', {
+          method: 'POST',
+          body: JSON.stringify({ area_name: folder.area_name }),
+        });
+      }
+      Swal.fire({
+        icon: 'success',
+        title: 'Folder Deleted',
+        timer: 1500,
+        showConfirmButton: false,
+      });
+      loadFolders();
+    } catch (err: any) {
+      Swal.fire('Error', err?.message || 'Failed to delete folder', 'error');
+    }
+  };
+
+  const handleAssignFolder = async (folder: SmartFolder, e: React.MouseEvent) => {
+    e.stopPropagation();
+
+    const optionsHtml = [
+      `<option value="">Unassigned (Pool)</option>`,
+      ...activeAgents.map(
+        (ag) =>
+          `<option value="${String(ag.name).replace(/"/g, '&quot;')}" ${
+            folder.assigned_to === ag.name ? 'selected' : ''
+          }>${ag.name} (${ag.role || 'Agent'})</option>`
+      ),
+    ].join('');
+
+    const { value: selectedAgent, isConfirmed } = await Swal.fire({
+      title: `Assign Folder "${folder.area_name}"`,
+      html: `
+        <div class="text-left space-y-2 mt-2 text-xs">
+          <p class="text-slate-600">Select an agent to assign all <strong>${folder.total_properties.toLocaleString()}</strong> records inside this folder:</p>
+          <select id="swal-folder-agent" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-[#081428]">
+            ${optionsHtml}
+          </select>
+        </div>
+      `,
+      showCancelButton: true,
+      confirmButtonText: 'Assign Folder',
+      confirmButtonColor: '#081428',
+      preConfirm: () => {
+        return (document.getElementById('swal-folder-agent') as HTMLSelectElement)?.value ?? '';
+      },
+    });
+
+    if (!isConfirmed) return;
+
+    try {
+      let res;
+      if (folder.folder_id) {
+        res = await fetchApi(`/owner-data/folders/${folder.folder_id}/assign`, {
+          method: 'POST',
+          body: JSON.stringify({ assigned_to: selectedAgent }),
+        });
+      } else {
+        res = await fetchApi('/owner-data/folders/assign-by-area', {
+          method: 'POST',
+          body: JSON.stringify({ area_name: folder.area_name, assigned_to: selectedAgent }),
+        });
+      }
+
+      Swal.fire({
+        icon: 'success',
+        title: 'Folder Assigned!',
+        text: res?.message || 'Folder updated successfully.',
+        timer: 1800,
+        showConfirmButton: false,
+      });
+      loadFolders();
+    } catch (err: any) {
+      Swal.fire('Error', err?.message || 'Failed to assign folder', 'error');
+    }
+  };
+
+  useEffect(() => {
+    if (viewMode === 'sheet') {
+      loadRecords(1, perPage);
+    }
   }, [selectedCategory, selectedAreas, selectedPropertyTypes, selectedBedrooms, dateRange, sortBy, sortOrder]);
 
-  // Debounced search trigger (avoids duplicate initial mount call)
+  // Debounced search trigger (avoids duplicate initial mount call, only active in sheet view)
   const isSearchMounted = useRef(false);
   useEffect(() => {
     if (!isSearchMounted.current) {
       isSearchMounted.current = true;
       return;
     }
-    const handler = setTimeout(() => {
-      setCurrentPage(1);
-      loadRecords(1, perPage);
-    }, 350);
-    return () => clearTimeout(handler);
+    if (viewMode === 'sheet') {
+      const handler = setTimeout(() => {
+        setCurrentPage(1);
+        loadRecords(1, perPage);
+      }, 350);
+      return () => clearTimeout(handler);
+    }
   }, [searchQuery]);
 
   const handlePerPageChange = (newLimit: number) => {
@@ -1220,6 +1443,32 @@ export default function OwnerDataPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    const autoName = file.name.replace(/\.(xlsx|xls|csv)$/i, '');
+    const candidateFolderName = importFolderName.trim() || autoName;
+    const isDuplicateFolder = folders.some(
+      (f) => f.is_uploaded_folder && f.area_name.trim().toLowerCase() === candidateFolderName.toLowerCase()
+    );
+
+    if (isDuplicateFolder) {
+      e.target.value = '';
+      setImportFileName(file.name);
+      if (!importFolderName.trim()) {
+        setImportFolderName(autoName);
+      }
+      Swal.fire({
+        icon: 'warning',
+        title: 'Folder Already Exists',
+        text: `Folder "${candidateFolderName}" already exists! Please change the Folder Name above and then select the file again.`,
+        confirmButtonColor: '#C8A147',
+      });
+      return;
+    }
+
+    setImportFileName(file.name);
+    if (!importFolderName.trim()) {
+      setImportFolderName(autoName);
+    }
+
     const isExcel = file.name.toLowerCase().endsWith('.xlsx') || file.name.toLowerCase().endsWith('.xls');
     const reader = new FileReader();
 
@@ -1447,6 +1696,9 @@ export default function OwnerDataPage() {
           new_catalog_items: newItems,
           duplicate_mode: duplicateMode,
           category: selectedImportCategory || 'Business Executives',
+          folder_name: importFolderName.trim() || importFileName.replace(/\.(xlsx|xls|csv)$/i, '') || undefined,
+          file_name: importFileName || undefined,
+          assigned_to: importAssignedTo || undefined,
         }),
       });
 
@@ -1455,18 +1707,37 @@ export default function OwnerDataPage() {
         setImportStep('upload');
         setParsedImportRows([]);
         setImportPreviewData(null);
+        setImportFolderName('');
+        setImportFileName('');
+        setImportAssignedTo('');
         setOwnerValueMappings({ community: {}, project: {}, property_type: {} });
         setOwnerNewCatalogItems([]);
         setOwnerMappingActions({});
         setShowDuplicatesTable(false);
         setShowCatalogMappings(false);
+        loadCategories();
+        loadRecords(1);
+        loadFolders();
         Swal.fire({
           icon: 'success',
           title: 'Import Successful!',
-          text: `Imported ${data.imported} property records under '${selectedImportCategory || 'Business Executives'}'${data.skipped ? `, ${data.skipped} skipped` : ''}${data.updated ? `, ${data.updated} updated` : ''}.`,
+          html: `<div class="text-left text-xs space-y-2">
+            <p><strong>${data.imported}</strong> property records imported and automatically sorted into <strong>Community Smart Folders</strong>.</p>
+            ${data.skipped ? `<p class="text-slate-500">${data.skipped} duplicate records skipped.</p>` : ''}
+            <p class="text-[#C9A84C] font-semibold">Smart Folders have been updated with the newly ingested communities.</p>
+          </div>`,
+          confirmButtonText: 'Explore Smart Folders',
+          confirmButtonColor: '#081428',
+          showCancelButton: true,
+          cancelButtonText: 'Open in Sheet',
+          cancelButtonColor: '#C9A84C',
+        }).then((choice) => {
+          if (choice.isDismissed) {
+            setViewMode('sheet');
+          } else {
+            setViewMode('folders');
+          }
         });
-        loadCategories();
-        loadRecords(1);
       } else {
         Swal.fire({ icon: 'error', title: 'Import Failed', text: data.message });
       }
@@ -1552,7 +1823,14 @@ export default function OwnerDataPage() {
                 {(r.owner_name || 'OW').substring(0, 2).toUpperCase()}
               </div>
               <div>
-                <div className="font-bold hover:text-[#C9A84C] transition-colors cursor-pointer" onClick={() => setViewRecord(r)}>
+                <div
+                  className="font-bold hover:text-[#C9A84C] transition-colors cursor-pointer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const idx = records.findIndex((item) => item.id === r.id);
+                    setPopupIndex(idx >= 0 ? idx : 0);
+                  }}
+                >
                   {r.owner_name || 'Unknown Owner'}
                 </div>
                 <div className="text-[10px] text-slate-400 font-mono">ID: #{r.id}</div>
@@ -1735,9 +2013,13 @@ export default function OwnerDataPage() {
                 </button>
               )}
               <button
-                onClick={() => setViewRecord(r)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const idx = records.findIndex((item) => item.id === r.id);
+                  setPopupIndex(idx >= 0 ? idx : 0);
+                }}
                 className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded cursor-pointer transition-colors"
-                title="View Details"
+                title="Open Sheet Popup Form"
               >
                 <Eye className="w-3.5 h-3.5" />
               </button>
@@ -1817,11 +2099,16 @@ export default function OwnerDataPage() {
           <div className="flex items-center gap-2.5">
             {/* Refresh */}
             <button
-              onClick={() => loadRecords(currentPage)}
+              onClick={() => {
+                if (viewMode === 'folders') {
+                  loadFolders();
+                }
+                loadRecords(currentPage);
+              }}
               className="p-2 border border-[#E8E2D9] rounded-md hover:bg-slate-50 text-[#7A7A7A] hover:text-[#1B2A4A] transition-colors cursor-pointer"
               title="Refresh Data"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${loading || foldersLoading ? 'animate-spin' : ''}`} />
             </button>
 
             {/* Export CSV */}
@@ -1853,51 +2140,191 @@ export default function OwnerDataPage() {
           </div>
         </header>
 
-        {/* 2. Top Stats KPI Cards */}
-        <div className="px-6 py-3.5 bg-[#FAF8F5] border-b border-[#E8E2D9] shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="bg-white p-3 rounded-lg border border-[#E8E2D9] shadow-2xs flex items-center justify-between">
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7A7A7A]">Total Properties</div>
-              <div className="text-xl font-bold text-[#081428] mt-0.5">{stats.total}</div>
+        {/* VIEW MODE: SMART COMMUNITY FOLDERS VS GOOGLE SHEET SPREADSHEET */}
+        {viewMode === 'folders' ? (
+          <div className="flex-1 overflow-y-auto flex flex-col bg-[#FAF8F5]">
+            {/* Folder Directory Search & Control Toolbar */}
+            <div className="p-4 px-6 bg-white border-b border-[#E8E2D9] shrink-0 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
+                <div className="relative w-72 sm:w-80">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="Search Community or Area Folder..."
+                    value={folderSearchQuery}
+                    onChange={(e) => setFolderSearchQuery(e.target.value)}
+                    className="w-full pl-9 pr-8 py-2 text-xs bg-[#FAF8F5] border border-[#E8E2D9] rounded-lg focus:outline-none focus:border-[#C9A84C] text-[#081428] font-medium"
+                  />
+                  {folderSearchQuery && (
+                    <button
+                      onClick={() => setFolderSearchQuery('')}
+                      className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 font-medium">
+                  <span className="px-2.5 py-1 bg-[#FAF8F5] border border-[#E8E2D9] rounded-md font-semibold text-[#081428]">
+                    {filteredFolders.length} Active {filteredFolders.length === 1 ? 'Community' : 'Communities'}
+                  </span>
+                  <span>• Click any folder to inspect its live Google Sheet</span>
+                </div>
+              </div>
             </div>
-            <div className="w-9 h-9 rounded-md bg-[#FAF8F5] border border-[#E8E2D9] flex items-center justify-center text-[#C9A84C]">
-              <Home className="w-4 h-4" />
+
+            {/* Folders Grid Container */}
+            <div className="p-6 flex-1">
+              {foldersLoading ? (
+                <div className="py-24 text-center text-slate-500">
+                  <RefreshCw className="w-8 h-8 animate-spin text-[#C9A84C] mx-auto mb-3" />
+                  <p className="font-semibold text-slate-700">Loading Smart Community Folders...</p>
+                  <p className="text-xs text-slate-400 mt-1">Clustering owner property records by community & area</p>
+                </div>
+              ) : filteredFolders.length === 0 ? (
+                <div className="py-20 text-center max-w-md mx-auto bg-white border border-[#E8E2D9] rounded-2xl p-8 shadow-xs">
+                  <div className="w-14 h-14 rounded-2xl bg-[#FAF8F5] border border-[#E8E2D9] text-[#C9A84C] flex items-center justify-center mx-auto mb-3 shadow-2xs">
+                    <Folder className="w-7 h-7" />
+                  </div>
+                  <h3 className="font-heading font-bold text-base text-[#081428]">No Community Folders Found</h3>
+                  <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                    {folderSearchQuery
+                      ? `No community folders match "${folderSearchQuery}". Try clearing your search.`
+                      : 'Import an Excel or CSV file with Community/Area names to automatically generate smart folders.'}
+                  </p>
+                  {folderSearchQuery && (
+                    <button
+                      onClick={() => setFolderSearchQuery('')}
+                      className="mt-4 px-3.5 py-1.5 bg-[#FAF8F5] hover:bg-slate-100 border border-[#E8E2D9] text-[#081428] text-xs font-bold rounded-md cursor-pointer transition-colors"
+                    >
+                      Clear Search Filter
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* Individual Community Smart Folder Cards Grid */}
+                  <div>
+                    <div className="flex items-center justify-between mb-3.5">
+                      <h3 className="font-heading font-bold text-xs uppercase tracking-wider text-[#7A7A7A]">
+                        Community / Area Smart Folders ({filteredFolders.length})
+                      </h3>
+                      <span className="text-[11px] text-slate-400">
+                        Sorted by highest property density
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                      {filteredFolders.map((folder) => (
+                        <div
+                          key={folder.folder_id ? `folder-${folder.folder_id}` : `area-${folder.area_name}`}
+                          onClick={() => handleOpenFolder(folder)}
+                          className="bg-white rounded-xl border border-[#E8E2D9] hover:border-[#C9A84C] hover:shadow-md transition-all duration-150 cursor-pointer group p-3.5 flex flex-col justify-between space-y-2.5 relative select-none"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <div className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors shrink-0 shadow-2xs ${
+                              folder.is_uploaded_folder
+                                ? 'bg-amber-50 border-amber-300 text-[#C9A84C] group-hover:bg-[#081428] group-hover:border-[#081428]'
+                                : 'bg-[#FAF8F5] border-[#E8E2D9] text-[#C9A84C] group-hover:bg-[#081428] group-hover:border-[#081428]'
+                            }`}>
+                              <Folder className="w-4 h-4 group-hover:hidden" />
+                              <FolderOpen className="w-4 h-4 hidden group-hover:block" />
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FAF8F5] text-slate-700 border border-[#E8E2D9] group-hover:border-[#C9A84C]/40 group-hover:bg-[#C9A84C]/10 transition-colors">
+                                {folder.total_properties.toLocaleString()} {folder.total_properties === 1 ? 'Row' : 'Rows'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => handleAssignFolder(folder, e)}
+                                className="p-1 rounded-md text-slate-400 hover:text-[#081428] hover:bg-amber-50 transition-colors cursor-pointer"
+                                title={`Assign Folder "${folder.area_name}" to Agent`}
+                              >
+                                <UserCheck className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => handleDeleteFolder(folder, e)}
+                                className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                                title={`Delete Folder "${folder.area_name}"`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div>
+                            <h4
+                              className="font-heading font-bold text-xs text-[#081428] group-hover:text-[#C9A84C] truncate transition-colors"
+                              title={folder.area_name}
+                            >
+                              {folder.area_name}
+                            </h4>
+                            <p className="text-[10px] text-slate-400 mt-0.5 truncate">
+                              {folder.is_uploaded_folder ? (
+                                <>
+                                  {folder.assigned_to ? `Agent: ${folder.assigned_to}` : 'Uploaded Sheet'}
+                                  {folder.converted_count ? ` • ${folder.converted_count} Leads` : ''}
+                                </>
+                              ) : (
+                                <>
+                                  {folder.total_owners.toLocaleString()} Owners
+                                  {folder.total_buildings > 0 && ` • ${folder.total_buildings} Bldgs`}
+                                </>
+                              )}
+                            </p>
+                          </div>
+
+                          <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold text-[#081428] group-hover:text-[#C9A84C]">
+                            <span className="text-[10px] font-medium text-slate-500 group-hover:text-[#081428]">Open Sheet</span>
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#C9A84C] group-hover:translate-x-0.5 transition-all" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
+        ) : (
+          /* GOOGLE SHEET SPREADSHEET VIEW CONTAINER */
+          <div className="flex-1 flex flex-col min-h-0 bg-white">
+            {/* Sheet Breadcrumb Navigation Bar */}
+            <div className="px-6 py-2.5 bg-[#FAF8F5] border-b border-[#E8E2D9] flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={handleBackToFolders}
+                  className="px-2.5 py-1 bg-white hover:bg-[#081428] text-[#081428] hover:text-[#C9A84C] border border-[#E8E2D9] hover:border-[#081428] rounded-md font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  title="Return to Community Folders view"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Folders</span>
+                </button>
 
-          <div className="bg-white p-3 rounded-lg border border-[#E8E2D9] shadow-2xs flex items-center justify-between">
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7A7A7A]">Assigned Properties</div>
-              <div className="text-xl font-bold text-emerald-700 mt-0.5">{stats.assigned ?? 0}</div>
-            </div>
-            <div className="w-9 h-9 rounded-md bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600">
-              <KeyRound className="w-4 h-4" />
-            </div>
-          </div>
+                <span className="text-slate-300">/</span>
 
-          <div className="bg-white p-3 rounded-lg border border-[#E8E2D9] shadow-2xs flex items-center justify-between">
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7A7A7A]">Unassigned Properties</div>
-              <div className="text-xl font-bold text-amber-700 mt-0.5">{stats.unassigned ?? 0}</div>
-            </div>
-            <div className="w-9 h-9 rounded-md bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600">
-              <CheckSquare className="w-4 h-4" />
-            </div>
-          </div>
+                <div className="flex items-center gap-1.5 font-bold text-[#081428]">
+                  <FolderOpen className="w-4 h-4 text-[#C9A84C]" />
+                  <span>{activeFolder || 'All Communities (Master Property Bank)'}</span>
+                </div>
 
-          <div className="bg-white p-3 rounded-lg border border-[#E8E2D9] shadow-2xs flex items-center justify-between">
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7A7A7A]">Prime Areas</div>
-              <div className="text-xl font-bold text-[#081428] mt-0.5">{stats.areas_count}</div>
-            </div>
-            <div className="w-9 h-9 rounded-md bg-[#FAF8F5] border border-[#E8E2D9] flex items-center justify-center text-[#1B2A4A]">
-              <MapPin className="w-4 h-4" />
-            </div>
-          </div>
-        </div>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#C9A84C]/15 text-[#8F7424] border border-[#C9A84C]/30">
+                  {Number(totalCount).toLocaleString()} Properties in Sheet
+                </span>
+              </div>
 
-        {/* 3. Search, Filters & Columns Control Bar (Aligned like Lead Pool) */}
-        <div className="p-3 px-6 bg-white border-b border-[#E8E2D9] shrink-0 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 text-slate-600 bg-white border border-[#E8E2D9] px-2.5 py-1 rounded-md text-[11px] font-semibold">
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Google Sheet Live Grid</span>
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Search, Filters & Columns Control Bar (Aligned like Lead Pool) */}
+            <div className="p-3 px-6 bg-white border-b border-[#E8E2D9] shrink-0 flex flex-wrap items-center justify-between gap-3">
           {/* Left Group: Search input + All Areas + Property Type + Bedrooms + Status + Reset */}
           <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
             {/* Search input */}
@@ -2068,12 +2495,22 @@ export default function OwnerDataPage() {
           </div>
         </div>
 
-        {/* 4. Main Interactive Data Table with Dynamic Column Visibility */}
-        <div className="flex-1 overflow-auto bg-white">
-          <table className="w-full text-left border-collapse">
+        {/* 4. Main Interactive Google Sheet Data Table with Dynamic Column Visibility */}
+        <div className="flex-1 overflow-auto bg-white border-b border-[#E8E2D9]">
+          <table className="w-full text-left border-collapse border border-[#E8E2D9]">
             <thead className="bg-[#FAF8F5] border-b border-[#E8E2D9] sticky top-0 z-10 text-[11px] font-bold uppercase tracking-wider text-[#7A7A7A]">
               <tr>
-                <th className="py-3 px-4 w-10">
+                {/* Image 1 Style Status / Lead / Comment Strip */}
+                <th className="py-2.5 px-2 w-16 bg-[#F1EFEA] border-r border-[#E8E2D9] text-center font-mono text-[10px] text-slate-500 font-bold select-none">
+                  Sheet
+                </th>
+
+                {/* Google Sheet Row Number Index Header */}
+                <th className="py-2.5 px-2 w-11 bg-[#F1EFEA] border-r border-[#E8E2D9] text-center font-mono text-[11px] text-slate-500 font-bold select-none">
+                  #
+                </th>
+
+                <th className="py-2.5 px-3 w-10 border-r border-[#E8E2D9] text-center">
                   <button onClick={toggleSelectAll} className="cursor-pointer text-slate-500 hover:text-[#081428]">
                     {selectedIds.length > 0 && selectedIds.length === records.length ? (
                       <CheckSquare className="w-4 h-4 text-[#C9A84C]" />
@@ -2089,35 +2526,85 @@ export default function OwnerDataPage() {
             <tbody className="divide-y divide-[#E8E2D9] text-xs">
               {loading ? (
                 <tr>
-                  <td colSpan={1 + columnOrder.filter((k) => k === 'actions' || columnVisibility[k]).length} className="py-16 text-center text-slate-500">
+                  <td colSpan={3 + columnOrder.filter((k) => k === 'actions' || columnVisibility[k]).length} className="py-16 text-center text-slate-500">
                     <RefreshCw className="w-6 h-6 animate-spin text-[#C9A84C] mx-auto mb-2" />
-                    <span>Loading Owner Property Registry...</span>
+                    <span>Loading Google Sheet Data...</span>
                   </td>
                 </tr>
               ) : records.length === 0 ? (
                 <tr>
-                  <td colSpan={1 + columnOrder.filter((k) => k === 'actions' || columnVisibility[k]).length} className="py-16 text-center text-slate-500">
+                  <td colSpan={3 + columnOrder.filter((k) => k === 'actions' || columnVisibility[k]).length} className="py-16 text-center text-slate-500">
                     <Building2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                    <p className="font-semibold text-slate-700">No Owner Records Found</p>
+                    <p className="font-semibold text-slate-700">No Owner Records Found in this Sheet</p>
                     <p className="text-xs text-slate-400 mt-1">Try adjusting your search criteria or add a new owner record.</p>
                   </td>
                 </tr>
               ) : (
-                records.map((r) => {
+                records.map((r, rowIdx) => {
                   const isChecked = selectedIds.includes(r.id);
+                  const rowNum = (currentPage - 1) * perPage + rowIdx + 1;
+                  const outcomeLower = (r.call_outcome || '').toLowerCase();
+                  const isRedRow = outcomeLower.includes('unanswered') || outcomeLower.includes('dnc') || outcomeLower.includes('wrong') || outcomeLower.includes('not interested');
+                  const isConverted = r.status === 'converted' || outcomeLower === 'converted';
 
                   return (
                     <tr
                       key={r.id}
-                      className={`hover:bg-[#FAF8F5]/80 transition-colors ${
-                        isChecked ? 'bg-[#C9A84C]/5' : ''
+                      onClick={() => setPopupIndex(rowIdx)}
+                      className={`transition-colors border-b border-[#E8E2D9] cursor-pointer ${
+                        isRedRow
+                          ? 'bg-rose-50/90 hover:bg-rose-100/75 text-[#081428]'
+                          : isConverted
+                          ? 'bg-emerald-50/35 hover:bg-emerald-50/70 text-slate-600'
+                          : isChecked
+                          ? 'bg-[#C9A84C]/10 hover:bg-[#C9A84C]/15'
+                          : 'hover:bg-blue-50/40'
                       }`}
                     >
+                      {/* Image 1 Status + Comment Strip */}
+                      <td
+                        className={`py-2 px-2 border-r border-[#E8E2D9] text-center select-none ${isRedRow ? 'bg-rose-100/70' : 'bg-[#FAF8F5]/80'}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPopupIndex(rowIdx);
+                        }}
+                      >
+                        <div className="flex items-center justify-center gap-1.5">
+                          {isConverted ? (
+                            <span className="w-5 h-5 rounded bg-emerald-100 text-emerald-700 border border-emerald-300 flex items-center justify-center text-[10px] font-bold" title="Converted to Lead">
+                              ✓
+                            </span>
+                          ) : isRedRow ? (
+                            <span className="w-5 h-5 rounded bg-rose-100 text-rose-700 border border-rose-300 flex items-center justify-center text-[10px] font-black" title={r.call_outcome || 'Unanswered / DNC'}>
+                              !
+                            </span>
+                          ) : (
+                            <span className="w-5 h-5 rounded hover:bg-blue-100 text-blue-600 flex items-center justify-center font-black text-sm" title="Open Sheet Popup">
+                              +
+                            </span>
+                          )}
+                          <span className={`inline-flex items-center gap-0.5 text-[10px] ${isRedRow ? 'text-rose-600' : 'text-blue-500'}`}>
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            {(r.activities_count ?? 0) > 0 && (
+                              <span className="font-bold">{r.activities_count}</span>
+                            )}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Google Sheet Row Number */}
+                      <td className={`py-2 px-2 border-r border-[#E8E2D9] text-center font-mono text-[11px] font-semibold select-none ${isRedRow ? 'bg-rose-100/50 text-rose-700' : 'bg-[#FAF8F5]/80 text-slate-400'}`}>
+                        {rowNum}
+                      </td>
+
                       {/* Checkbox */}
-                      <td className="py-3.5 px-4">
+                      <td
+                        className="py-2 px-3 border-r border-[#E8E2D9] text-center"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           onClick={() => toggleSelectOne(r.id)}
-                          className="cursor-pointer text-slate-400 hover:text-[#081428]"
+                          className={`cursor-pointer ${isRedRow ? 'text-rose-400 hover:text-rose-700' : 'text-slate-400 hover:text-[#081428]'}`}
                         >
                           {isChecked ? (
                             <CheckSquare className="w-4 h-4 text-[#C9A84C]" />
@@ -2223,6 +2710,8 @@ export default function OwnerDataPage() {
             </select>
           </div>
         </footer>
+      </div>
+    )}
       </div>
 
       {/* FLOATING BULK ASSIGNMENT & ACTION BAR (Same as Lead Pool) */}
@@ -2579,18 +3068,17 @@ export default function OwnerDataPage() {
         </div>
       )}
 
-      {/* 7. IMPORT MODAL WITH CROSS-DATABASE DUPLICATE AUDIT & CATALOG STANDARDIZATION */}
+      {/* 7. UNIFIED SINGLE-POPUP IMPORT MODAL WITH DUPLICATE AUDIT & FOLDER CREATION */}
       {isImportModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className={`bg-white rounded-xl shadow-2xl border border-[#E8E2D9] w-full ${importStep === 'preview' ? 'max-w-4xl' : 'max-w-lg'} overflow-hidden animate-fade-in transition-all flex flex-col max-h-[92vh]`}>
+          <div className="bg-white rounded-xl shadow-2xl border border-[#E8E2D9] w-full max-w-4xl overflow-hidden animate-fade-in transition-all flex flex-col max-h-[92vh]">
             {/* Modal Header */}
             <div className="bg-[#081428] text-white px-6 py-4 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-5 h-5 text-[#C9A84C]" />
                 <h2 className="font-heading font-bold text-base">
-                  {importStep === 'preview'
-                    ? `Import Preview & Duplicate Audit (${parsedImportRows.length} Records)`
-                    : 'Import Owner Data (Excel / CSV)'}
+                  Import Owner Data (Excel / CSV)
+                  {importPreviewData && ` — ${parsedImportRows.length} Records Ready`}
                 </h2>
               </div>
               <button
@@ -2608,9 +3096,8 @@ export default function OwnerDataPage() {
               </button>
             </div>
 
-            {/* STEP 1: FILE UPLOAD */}
-            {importStep === 'upload' && (
-              <div className="p-6 space-y-4 text-xs overflow-y-auto">
+            {/* UNIFIED SINGLE SCROLLABLE BODY */}
+            <div className="p-6 space-y-4 text-xs overflow-y-auto flex-1">
                 <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 flex items-start gap-2.5">
                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <div>
@@ -2631,6 +3118,48 @@ export default function OwnerDataPage() {
                     <Download className="w-3.5 h-3.5 text-[#C9A84C]" />
                     <span>Download Sample Template</span>
                   </button>
+                </div>
+
+                {/* Folder Name & Agent Assignment (Creates Folder Automatically on Upload) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-white border border-[#E8E2D9] rounded-lg">
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#081428] uppercase tracking-wider mb-1">
+                      Folder Name (Auto-created)
+                    </label>
+                    <input
+                      type="text"
+                      value={importFolderName}
+                      onChange={(e) => setImportFolderName(e.target.value)}
+                      placeholder="e.g. Palm Jumeirah Batch 1 (or auto from file)"
+                      className={`w-full px-2.5 py-2 bg-[#FAF8F5] border rounded-lg text-xs text-[#081428] focus:outline-hidden ${
+                        importFolderName.trim() && folders.some((f) => f.is_uploaded_folder && f.area_name.trim().toLowerCase() === importFolderName.trim().toLowerCase())
+                          ? 'border-red-500 bg-red-50/40'
+                          : 'border-[#E8E2D9] focus:border-[#C9A84C]'
+                      }`}
+                    />
+                    {importFolderName.trim() && folders.some((f) => f.is_uploaded_folder && f.area_name.trim().toLowerCase() === importFolderName.trim().toLowerCase()) && (
+                      <p className="text-[11px] font-semibold text-red-600 mt-1">
+                        ⚠️ Folder &quot;{importFolderName.trim()}&quot; already exists. Please change the name.
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#081428] uppercase tracking-wider mb-1">
+                      Assign Folder to Agent (Optional)
+                    </label>
+                    <select
+                      value={importAssignedTo}
+                      onChange={(e) => setImportAssignedTo(e.target.value)}
+                      className="w-full px-2.5 py-2 bg-[#FAF8F5] border border-[#E8E2D9] focus:border-[#C9A84C] rounded-lg text-xs text-[#081428] focus:outline-hidden"
+                    >
+                      <option value="">Unassigned (Pool)</option>
+                      {activeAgents.map((ag) => (
+                        <option key={ag.id} value={ag.name}>
+                          {ag.name} ({ag.role || 'Agent'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 {/* Category Selection Dropdown (Defaults to Business Executives, Extensible) */}
@@ -2699,12 +3228,10 @@ export default function OwnerDataPage() {
                     <span>Auditing duplicates against Owner Data database & catalogs...</span>
                   </div>
                 )}
-              </div>
-            )}
 
-            {/* STEP 2: PREVIEW, DUPLICATE AUDIT & CATALOG STANDARDIZATION */}
+            {/* INLINE DUPLICATE AUDIT & IMPORT SUMMARY (Same Popup) */}
             {importStep === 'preview' && importPreviewData && (
-              <div className="p-6 space-y-4 text-xs overflow-y-auto flex-1">
+              <div className="pt-4 border-t border-[#E8E2D9] space-y-4 text-xs">
                 {/* Target Category Confirmation in Preview */}
                 <div className="p-3 bg-gradient-to-r from-[#FAF8F5] to-amber-50/50 border border-[#E8E2D9] rounded-lg flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -2916,12 +3443,14 @@ export default function OwnerDataPage() {
                     type="button"
                     onClick={() => {
                       setImportStep('upload');
+                      setImportPreviewData(null);
+                      setParsedImportRows([]);
                       if (fileInputRef.current) fileInputRef.current.value = '';
                     }}
                     className="px-3.5 py-2 bg-white border border-[#E8E2D9] text-[#6E6E6E] font-bold rounded hover:bg-slate-50 flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <ArrowLeft className="w-4 h-4" />
-                    <span>Back to File</span>
+                    <X className="w-3.5 h-3.5" />
+                    <span>Clear File</span>
                   </button>
 
                   <button
@@ -2937,6 +3466,7 @@ export default function OwnerDataPage() {
                 </div>
               </div>
             )}
+            </div>
           </div>
         </div>
       )}
@@ -3105,6 +3635,19 @@ export default function OwnerDataPage() {
           </div>
         </div>
       )}
+
+      {/* 10. IMAGE 2 STYLE OWNER SHEET POPUP FORM */}
+      <OwnerSheetPopupModal
+        isOpen={popupIndex >= 0}
+        onClose={() => setPopupIndex(-1)}
+        records={records}
+        currentIndex={popupIndex >= 0 ? popupIndex : 0}
+        onNavigate={(newIdx) => setPopupIndex(newIdx)}
+        agents={activeAgents}
+        onRecordUpdated={(updated) => {
+          setRecords((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
+        }}
+      />
     </div>
   );
 }

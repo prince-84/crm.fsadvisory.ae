@@ -60,6 +60,22 @@ An enterprise-grade, high-density Real Estate CRM built for **FS Advisory (Dubai
 - **38 — Opportunity Quick View Tab & Modal (`OpportunityQuickViewModal.tsx`)**: Dedicated top navigation tab positioned right before the *Deleted* tab across Lead Pool (`/`), Lead Pool page (`/lead-pool`), and Inbound Leads (`/new-leads`). Gives bosses, managers, and agents single-click access to filter leads with active opportunities and launch a high-density deal preview modal containing pipeline stage, deal value range, developer/project specs, qualification preferences, SLA status, notes, and direct action triggers.
 - **39 — Dynamic Roles CRUD, Departments CRUD & Per-User Auto-Lead Distribution Switch**: Per-user **`Include in Auto-Lead Distribution`** toggle (`in_distribution_pool`) in User Management (`/users`). Turning OFF allows auditors, reviewers, and testing accounts to log in and inspect the system without receiving auto-assigned leads or 3-day/45-day SLA rotations. Includes 100% dynamic CRUD for company **Departments** (`/api/departments`) and dynamic **Roles** with customizable module permission matrices.
 - **40 — Role & User Permissions Modal Unification & Instant Bidirectional Sync**: 100% unified design, `max-w-4xl` layout width, section styling, and rich permission cards (title, key, and detailed description `desc`) between **Edit Role Details** modal and **Granular CRM Permissions** modal. Automatically expands wildcard (`*`) permissions, adds global + per-module **`Select All`** / **`Deselect All`** toggles, and implements full bidirectional synchronization: updating permissions on a user automatically updates the parent Role and peer users, and updating a Role immediately propagates to all assigned users and refreshes frontend states without manual reloads (`UserController.php`, `RoleController.php`).
+- **41 — Telesales Lead Qualification, Sales Manager Handover & 2-Step Deal Confirmation Engine**: Complete enterprise 2-step telesales qualification and sales manager approval workflow (`POST /api/contacts/{id}/qualify-handover`, `POST /api/contacts/{id}/confirm-handover`, `POST /api/contacts/{id}/reject-handover`, [`QualifyLeadModal.tsx`](file:///d:/FSadvisory-crm/frontend/src/components/QualifyLeadModal.tsx), and [`ConfirmHandoverModal.tsx`](file:///d:/FSadvisory-crm/frontend/src/components/ConfirmHandoverModal.tsx)):
+  - **Step 1: Tele Sales Qualification Submission**: High-density qualification form allowing telesales agents to record client preferences (Buyer vs Seller, purpose, budget, property type, preferred locations, bedrooms, timeline, payment method, ready vs off-plan preference, and detailed qualification summary notes) with empty initial states and dynamic Sales Manager assignment. Handover is staged as `qualification_status = 'pending_manager_approval'`, preserving lead data in `pending_qualification_data` without prematurely creating transactional opportunity records.
+  - **Step 2: Manager Review & Re-Qualification**: Dedicated review modal allowing Sales Managers to inspect recorded requirements, fine-tune budgets, select or re-assign the final Sales Advisor, and choose pipeline stage. Clicking **Confirm & Create Opportunity** converts the handover into a formal `Opportunity` (`qualified` stage, `hot` temperature) and creates `BuyerQualification` specs.
+  - **Step 3: Return to Tele Sales**: Option for Sales Managers to reject/return the handover with a custom rejection reason. The lead automatically reassigns back to the originating telesales agent's queue for follow-up.
+  - **Database Persistence**: Added `qualified_by`, `qualified_at`, `qualification_status`, `pending_qualification_data`, and `rejection_reason` to `contacts` table via migrations `2026_11_25_120000_add_qualified_by_to_contacts_table.php` and `2026_11_25_130000_add_qualification_approval_to_contacts_table.php`.
+  - **Dedicated "Qualified By" Column & Actions**: Enabled by default across Lead Pool (`/`), Leads Desk (`/lead-pool`), and My Queue (`/queue`) displaying luxury badges (`⭐ Qualified by Tele Sales`, pulsing `Pending` tag, and direct `Confirm Deal` action button for Managers/Admins).
+  - **Telesales Handover History Tab (`⭐ Qualified` / `⭐ Qualified / Handed Over`)**: Dedicated top navigation tab on both the main Leads / Tele Sales My Queue desk (`/`, `ContactController::index`) and `/queue` (`QueueController::index`), allowing Telesales agents to track all leads they qualified and handed over (`qualified_by`), along with live approval statuses (*Pending*, *Approved*, *Returned*) and current Sales Manager/Advisor ownership.
+  - **Drawer & Detail View Banners**: Integrated interactive notification banner and quick action triggers across [`ContactDrawer.tsx`](file:///d:/FSadvisory-crm/frontend/src/components/ContactDrawer.tsx) and [`ContactDetailModal.tsx`](file:///d:/FSadvisory-crm/frontend/src/components/ContactDetailModal.tsx).
+- **42 — Dedicated Follow-Ups & Callbacks Desk (`/follow-ups`)**: Dedicated sidebar module ([`follow-ups/page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/follow-ups/page.tsx), `GET /api/follow-ups`, `POST /api/contacts/{id}/reschedule-followup`) for pre-qualification callbacks and multi-day follow-up reminders:
+  - **Tele Sales Agent View**: Automatically scoped to the agent's own assigned leads with `Callback`, `Follow-up`, `Interested`, `No Answer`, or scheduled `next_action_due_at` reminders, grouped by **Overdue**, **Due Today**, **Upcoming**, and **Needs Date**.
+  - **Sales Manager / Admin View**: Managers and Admins access the same `/follow-ups` page with full team visibility and an **Agent / Advisor Filter** dropdown to monitor all Tele Sales and Sales Advisor callbacks across the organization.
+  - **Direct Row Actions**: Supports one-click **Call** (3CX dialer), **Reschedule** (quick presets: Tomorrow, +2 Days, +3 Days, +1 Week, or custom date/time + note), **⭐ Qualify** (direct launch of `QualifyLeadModal`), and **View Profile** (`ContactDrawer`).
+- **43 — Owner Data Uploaded Folders, Spreadsheet Sheet View & 2-Column Popup Form (`/owner-data`)**: Re-architected Owner Data workflow (`OwnerDataController.php`, `OwnerFolder`, `OwnerActivity`, [`OwnerSheetPopupModal.tsx`](file:///d:/FSadvisory-crm/frontend/src/components/OwnerSheetPopupModal.tsx)):
+  - **Auto-Folder Creation & Folder Management**: Importing Excel/CSV files on `/owner-data` uses a single unified modal (`max-w-4xl`) combining folder naming, optional agent assignment, target category, file upload, and inline duplicate audit. Enforces unique folder names (case-insensitive check on both frontend and `OwnerDataController::import`). Includes one-click **Assign Folder to Agent** (`POST /api/owner-data/folders/{id}/assign` & `POST /api/owner-data/folders/assign-by-area`) and **Delete Folder** (`DELETE /api/owner-data/folders/{id}` & `POST /api/owner-data/folders/delete-by-area`) directly on each folder card.
+  - **Spreadsheet / Sheet View**: Clicking any folder opens its records in a high-density spreadsheet layout with a leftmost status/comment strip (`+`, `✓` converted, `❗` unanswered/DNC, `💬` activity count), row index numbers, and automatic red row highlights for `Unanswered`, `DNC`, `Wrong Number`, and `Not Interested` outcomes.
+  - **2-Column Sheet Popup Modal**: Clicking any row or Owner Name opens `OwnerSheetPopupModal.tsx` (replacing the right drawer) with `< 1/N >` row navigation, left-side editable Owner/Property fields with inline 3CX Call & Email buttons, and right-side `+ Lead` conversion (or **`⭐ Qualify & Assign`** for Tele Sales agents, which creates/links the `Contact` and opens `QualifyLeadModal` to assign to a Sales Manager/Sales Agent without prematurely creating an Opportunity), `Actions ▾` status shortcuts, full `OwnerActivity` timeline, and bottom `Log your activity or enter a comment here...` + `⚡ Activity ▾` + `Save` logger.
 
 ### Telephony & Marketing Integrations
 - **29 — Campaigns & Marketing Module (`/campaigns`)**: Comprehensive marketing campaign management system with budget analytics, status toggles, platform attribution, and performance charts.
@@ -71,11 +87,11 @@ An enterprise-grade, high-density Real Estate CRM built for **FS Advisory (Dubai
   - Interactive live call popup toast with direct contact profile drawer trigger.
 
 ### WhatsApp Multi-Device & Live Chat Suite (`/whatsapp`)
-- **32 — WhatsApp Node.js Baileys / Puppeteer Gateway Daemon**:
-  - Independent Node.js service running on port `5003` (`whatsapp-gateway/server.js`).
-  - Native multi-device QR code generation, fast SVG rendering, pairing, and automatic session restoration via `LocalAuth` (`auth_sessions`).
-  - Outbound message sending (`POST /api/send`), voice note Opus transcoding (`ffmpeg-static`), and inbound webhook forwarder to Laravel.
-  - Dedicated WhatsApp Web interface (`/whatsapp`) with channel selector, search, unread filters, and live chat thread.
+- **32 — WhatsApp Node.js Baileys Multi-Session Gateway Daemon (`whatsapp-gateway/src/`)**:
+  - Modular multi-session Baileys service (`src/index.js`, `src/session.js`, `src/crm.js`) bound strictly to `127.0.0.1:5003`, with per-agent isolated sessions (`agent-<user_id>`) stored in `whatsapp-gateway/auth/` (`0700`) and shared-secret authentication (`X-Gateway-Secret` matching `WHATSAPP_GATEWAY_SECRET` / `GATEWAY_SECRET`, returning `401` on mismatch).
+  - Non-destructive QR lifecycle: `Session.start()` is a no-op while a socket is live (`connecting`, `qr_ready`, `connected`) unless `force=1`, no default session boots unprompted, `WhatsAppController::ensureGatewayRunning()` auto-starts the gateway with a 60-second cache lock if down, and the frontend QR modal clears stale QR data and auto-closes upon pairing.
+  - Native Baileys `ptt: true` Opus voice notes (`ffmpeg-static`), media attachments, and inbound/outbound webhook forwarding with `session_id` attribution.
+  - Strict backend isolation (`WhatsAppController.php`): `gw()`, `gatewaySecretOk()`, `isSuperAdmin()`, `ownChannelFor()`, `sessionIdForChannel()`, `channelForSession()`, `resolveGatewayChannel()`, `canAccessChat()` (`403` on cross-channel access), `crm.auth` protection on `pair-confirm`, `disconnect`, and `fetch-media`, and 4-second frontend QR rotation polling (`/whatsapp`).
   - Direct CRM context sidebar displaying linked contact profile and quick opportunity details.
 - **33 — Real Mobile WhatsApp Chat Ingestion & Automatic Demo Data Purge**:
   - Unblocked internal gateway routes (`/api/whatsapp/sync-phone-data`, `/api/whatsapp/channels/{id}/pair-confirm`, `/api/whatsapp/channels/{id}/disconnect`) from session authentication middleware, allowing seamless server-to-server data ingestion.
@@ -103,7 +119,7 @@ An enterprise-grade, high-density Real Estate CRM built for **FS Advisory (Dubai
   - Interactive file composer featuring a Paperclip attachment button, active file preview tray (with image thumbnails, document cards, file size metrics, and dismissal controls), and optional message captions.
   - Modern message bubble rendering: full responsive photo previews with click-to-expand lightbox modal, downloadable document cards with file type icons, and audio voice note scrubbing.
   - Resilient backend media ingestion into `public/storage/whatsapp_media/` with automated MIME classification, binary decoding, and `whatsapp_messages.media_type` schema upgrade (`VARCHAR(50)`).
-  - Puppeteer gateway integration leveraging `MessageMedia` for official WhatsApp media delivery to mobile handsets and automatic `downloadMedia()` for inbound client files.
+  - Puppeteer gateway (`whatsapp-web.js` `1.34.8`) leveraging `MessageMedia` + `client.sendMessage(..., { sendAudioAsVoice })` (with automatic standard audio fallback) for official WhatsApp media and PTT voice note delivery to mobile handsets, automatic `downloadMedia()` for inbound client files, and authenticated `fetchApi` voice note submission (`audio/webm` / `recorder.mimeType` transcoded to `audio/ogg; codecs=opus` with top-level `messageId` & `status` ACK tracking).
   - Complete database purge and session wipe mechanism permanently removing dummy seed data to guarantee 100% clean initial QR scans.
 - **38 — Instant Optimistic Messaging & Real-Time WhatsApp Read Receipts Delivery Ticks**:
   - **Zero-Latency Optimistic UI**: Implemented instant message appending across the chat view upon pressing Enter or clicking Send (text, attachments, or voice notes). Messages and media render on screen in 0ms with a pulsing clock status (`pending`) while background transmission completes, eliminating previous multi-second UI freezes.
@@ -802,9 +818,14 @@ An enterprise-grade, high-density Real Estate CRM built for **FS Advisory (Dubai
       - File attachment uploader (supporting PDF brochures up to 15MB each).
       - Pre-populates client contact email and advisor reply-to identity.
     - **Opportunity Workspace ([`opportunities/[id]/page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/opportunities/%5Bid%5D/page.tsx))**:
-      - Integrated `[ ✉️ Send Property Email ]` action button in the primary opportunity header actions bar.
+      - Integrated `[ ✉️ Send Property Email ]` action button in the primary opportunity header actions bar (automatically disabled as `Email Disabled (Setup Required)` when the logged-in user has not configured their personal email credentials, with no company SMTP fallback).
       - Optimized header action buttons (*Release to Bank*, *WhatsApp Brochure*, *Send Property Email*, *Hand Over to Sales*) into a compact, single-line inline layout with `whitespace-nowrap`, refined padding (`px-3 py-1.5`), and `shrink-0` to eliminate multi-line text wrapping.
       - Dispatched proposals automatically log as an audit event in the Opportunity Activity Timeline and Contact profile history.
+    - **Per-User Personal Email Credentials (`MyEmailSettingsModal.tsx`, `users` SMTP columns, `/api/my-email-settings`)**:
+      - Added encrypted per-user SMTP columns (`smtp_host`, `smtp_port`, `smtp_scheme`, `smtp_username`, `smtp_password`, `smtp_from_name`) to `users` via migration `2026_12_03_072142_add_smtp_credentials_to_users_table.php` and `User::applyUserSmtpConfig()` / `hasEmailConfigured()`.
+      - Added `GET/POST/DELETE /api/my-email-settings` and `POST /api/my-email-settings/test` in `EmailSettingsController`, plus `email_configured` flag in `AuthController` (`login` & `me`).
+      - Added **My Email Settings** in [`Navbar.tsx`](file:///d:/FSadvisory-crm/frontend/src/components/Navbar.tsx) user dropdown opening [`MyEmailSettingsModal.tsx`](file:///d:/FSadvisory-crm/frontend/src/components/MyEmailSettingsModal.tsx) with live connection test and disconnect controls.
+      - `OpportunityController::sendEmail()` strictly requires `$user->hasEmailConfigured()` (returns `422 EMAIL_NOT_CONFIGURED` otherwise) and sends `From` the logged-in user's personal `smtp_username`.
   - **Automated Verification**:
     - Clean TypeScript compilation verified across the frontend project (`npx tsc --noEmit` exit code 0).
     - Verified `GET /api/settings/email`, `POST /api/settings/email`, and `POST /opportunities/{id}/send-email`.
@@ -3193,6 +3214,98 @@ An enterprise-grade, high-density Real Estate CRM built for **FS Advisory (Dubai
     - **Fix**: Upgraded both Excel and CSV parsers in [`owner-data/page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/owner-data/page.tsx) with strict priority matching (`kOwner` looks specifically for exact matches like `"owner name"`, `"owner"`, `"client name"`, `"full name"`, and explicitly excludes headers containing `"property"`, `"building"`, `"project"`, or `"unit"`).
     - **Backend Safety Net**: Updated [`OwnerDataController.php`](file:///d:/FSadvisory-crm/backend/app/Http/Controllers/Api/OwnerDataController.php) to exhaustively check for `$row['owner_name']`, `$row['owner']`, `$row['client_name']`, `$row['name']`, `$row['Owner Name']`, `$row['OWNER NAME']`, falling back gracefully to `"Owner ({phone})"` if no name exists.
 
+- **229 — Owner Data Smart Community Folders & Google Sheet Spreadsheet Interface (`owner-data/page.tsx`, `OwnerDataController.php`, `routes/api.php`)**:
+  - **Smart Community / Area Folders Directory**:
+    - Implemented automatic clustering of imported and existing title deed properties into dedicated **Community Smart Folders** ([`owner-data/page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/owner-data/page.tsx)).
+    - Built backend aggregation endpoint `GET /api/owner-data/folders` in [`OwnerDataController.php`](file:///d:/FSadvisory-crm/backend/app/Http/Controllers/Api/OwnerDataController.php) with database-level grouping by `area`. Calculates total properties, unique owner counts, assigned vs unassigned breakdowns, total distinct buildings, and pre-computed KPI statistics with zero N+1 query overhead and cache invalidation on mutations.
+    - Interactive folder directory featuring real-time folder search, community density sorting, and compact high-density folder cards (2 to 6 columns responsive grid) showing community name, property count, owner count, and building count without bulky progress bars or key development chips.
+    - **Header & Layout Streamlining**: Completely removed the redundant top KPI stats cards (Total Properties, Assigned, Unassigned, Prime Areas) to maximize vertical screen space and focus purely on smart folders and data.
+    - **Instant Initial Load Performance**: The initial page load only requests light folder metadata (`/api/owner-data/folders`) and pre-computed stats, completely deferring the heavy full property records database query until a specific folder card is clicked.
+  - **Google Sheet Style Spreadsheet View**:
+    - Clicking any community folder immediately queries and launches that community's data in a clean **Google Sheet style rows & columns grid** without bottom sheet tabs.
+    - Features sticky row numbering (`1, 2, 3...`) matching Google Sheets row indexing, clear cell grid borders, compact cell padding, draggable columns, and full filter/sort/pagination controls.
+    - Top breadcrumb ribbon providing single-click navigation back to the folder directory (`← Back to Folders`) with active community name and record counts.
+  - **1-Click Import Auto-Clustering**:
+    - During Excel/CSV import, properties are instantly routed into their respective community folders based on incoming area columns.
+    - Updated post-import dialog with 1-click options to explore the updated Smart Folders or jump directly into the live Google Sheet.
+
+- **230 — Dynamic Telesales Role-Aware Sidebar & Navbar Navigation Replacement (`frontend/src/components/Sidebar.tsx`, `frontend/src/components/Navbar.tsx`)**:
+  - **Dynamic Role-Aware Sidebar Navigation (`Sidebar.tsx`)**:
+    - Automatically checks the authenticated user's profile (`role` or `department` containing `telesales`, case-insensitive).
+    - When a Telesales agent (such as `Shafi Uddin`, `Rayyan shuja`, `Hiba alam`, `Talha Sardar`, etc.) logs into the CRM, the primary `SALES` navigation item **"Leads"** is dynamically replaced with **"My Queue"** with the dedicated calling queue icon (`ListOrdered` replacing `Flame`).
+    - Other roles (Super Admin, Sales Managers, Property Consultants, Sales Directors) continue to see standard **"Leads"**.
+    - Retains the real-time fresh inbound leads notification badge counter (`newLeadsCount`) on "My Queue", alerting agents to newly arrived inquiries.
+    - Intelligently maintains active visual state styling on "My Queue" across both `/` and `/queue`.
+  - **Contextual Navbar Header Alignment (`Navbar.tsx`)**:
+    - When an authenticated Telesales agent is on the primary inbound desk (`/`), the top header title automatically resolves to **"My Queue"** with subtitle *"Priority Inbound & Telesales Calling Execution Desk"*, ensuring seamless brand and interface consistency across the viewport.
+
+- **231 — Strict User Scoping for Calling Summary KPIs & Elimination of Company-Wide Figure Leakage (`backend/app/Http/Controllers/Api/ActivityController.php`, `frontend/src/app/page.tsx`)**:
+  - **Issue Resolved**:
+    - When a Telesales agent (e.g. `Babar Ali Khan`) logged in without any inbound leads assigned, the top Calling Performance ribbon was displaying `TOTAL LEADS: 7418` and `REMAINING: 7418 leads` even though their tabs and tables correctly showed `0` leads.
+    - **Root Causes**:
+      1. `/activities/calling-summary` had no authenticated user permission guard and defaulted to an unrestricted query of all active assigned leads across all agents in the company whenever `user_name` was omitted or uninitialized.
+      2. In [`page.tsx`](file:///d:/FSadvisory-crm/frontend/src/app/page.tsx), `selectedOwner` began as `'auto'`, dispatching the initial summary request without an agent parameter before `crm_user` synchronization completed.
+      3. The JSX template used falsy logical OR (`{callingStats.total_assigned || tabCounts.all || 0}`), causing a valid numeric `0` to fall through to secondary fallbacks.
+  - **Backend Security & Scoping Guard (`ActivityController.php`)**:
+    - Enforced mandatory user resolution: if the authenticated user (`$request->user()`) lacks `leads.view_all` or `leads.filter_agent` permissions and is not a Super Admin, `$user` is strictly overridden to `$authUser->name`. Unprivileged agents can never receive company-wide lead tallies under any circumstances.
+    - Integrated `leads_desk=1` context filter in `callingSummary`, isolating inbound marketing leads (`is_imported = false`) to maintain exact alignment with the Leads desk count query.
+  - **Frontend Instant State Initialization & Nullish Handling (`page.tsx`)**:
+    - Initialized `selectedOwner` synchronously from cached `crm_user` during component construction to eliminate race conditions on initial render.
+    - Enforced nullish coalescing (`??`) across KPI cards so that `0` leads is cleanly rendered as `0` instead of triggering fallbacks.
+
+- **232 — Complete Opportunities Isolation & Permission Enforcement for Telesales Agents (`RoleAndPermissionSeeder.php`, `OpportunityController.php`, `Sidebar.tsx`, `page.tsx`, `opportunities/[id]/page.tsx`, `opportunities/create/page.tsx`, `queue/page.tsx`, `lead-pool/page.tsx`, `ContactDetailModal.tsx`)**:
+  - **Permission Removal & Role Recalibration (`RoleAndPermissionSeeder.php`, `database`)**:
+    - Telesales agents focus strictly on lead calling, qualifying, and follow-up outreach; active opportunity closing and contract progression are handled exclusively by Property Consultants and Sales Managers.
+    - Permanently removed `deals.view`, `deals.create`, and `deals.edit` permissions from the `Telesales Agent` role in both `RoleAndPermissionSeeder.php` and the database `roles` table, and updated all active Telesales agent user profiles.
+  - **Backend API Access Enforcement (`OpportunityController.php`)**:
+    - Added strict permission guards across `index()` (`deals.view`), `show()` (`deals.view`), and `store()` (`deals.create`), immediately returning `403 Forbidden` for unprivileged requests.
+  - **Omnipresent UI Clean-up & Isolation**:
+    - **Sidebar Navigation (`Sidebar.tsx`)**: Completely removed the **Opportunities** menu item for Telesales agents (`!isTelesales && hasPermission('deals.view')`).
+    - **Leads & My Queue Desk (`page.tsx`)**:
+      - Dynamically hid the **Opportunity Quick View** tab from top tab navigation.
+      - Suppressed deal links and `+ Deal` creation buttons in the `opportunity` table column, displaying a neutral `—` instead.
+      - Removed the Opportunity pipeline Briefcase and Plus action icons from the permanent `Actions` column.
+      - Disabled opportunity creation in `ContactDrawer`.
+    - **Opportunity Workspace & Creation Routes (`opportunities/[id]/page.tsx`, `opportunities/create/page.tsx`)**:
+      - Added `<AccessDenied />` protection blocking direct URL access without proper permissions.
+    - **Queue & Lead Pool Desks (`queue/page.tsx`, `lead-pool/page.tsx`)**:
+      - Conditionally hid the "Opportunities Pipeline" header trigger and deal hyperlinks for users without deal permissions.
+    - **Contact Detail Modal (`ContactDetailModal.tsx`)**:
+      - Made `onCreateOpportunity` optional and conditioned opportunity deal buttons on agent permissions.
+
+- **233 — Telesales Lead Qualification & Dedicated Sales Manager Handover Workflow (`backend/app/Http/Controllers/Api/UserController.php`, `backend/app/Http/Controllers/Api/ContactController.php`, `backend/routes/api.php`, `frontend/src/components/QualifyLeadModal.tsx`, `frontend/src/app/page.tsx`, `frontend/src/app/queue/page.tsx`, `frontend/src/components/ContactDrawer.tsx`, `frontend/src/components/ContactDetailModal.tsx`, `frontend/src/lib/callDialer.ts`)**:
+  - **Core Business Goal**:
+    - Telesales agents in My Queue / Leads desk qualify potential buyers and sellers with comprehensive criteria and smoothly hand them over to an active Sales Manager (e.g. `Faraz Shafi`, `Muhammad Jawed`, etc.) rather than working deals themselves.
+  - **Comprehensive Image 1 Qualification Modal (`QualifyLeadModal.tsx`)**:
+    - **Spacious High-Density Modal**: Upgraded modal container to `max-w-3xl` with luxury navy & gold header (`Create Lead – Qualification · Sales Handover`).
+    - **Section 1 — Lead Type Cards**: Interactive radio cards with custom SVG icons:
+      - `Buyer / Tenant` (`Looking to purchase or rent`) with green shopping cart icon.
+      - `Seller / Landlord` (`Wants to sell or rent out a property`) with gold house icon.
+    - **Section 2 — Granular Qualification Details & Strict Empty State Enforcement**:
+      - Segmented controls: `Buyer (Purchase)` vs `Tenant (Rent)` and `Seller (Sell)` vs `Landlord (Rent Out)`.
+      - **Strict Empty State Behavior**: If a lead does not possess pre-existing inquiry specifications, all dropdowns default strictly to blank placeholder options (`Select Purpose...`, `Select Property Type...`, `Select Bedrooms...`, `Select Timeline...`, `Select Payment Method...`, `Select Preference...`), budget inputs and notes textareas remain completely blank, and preferred locations default to empty without any hardcoded mock data.
+      - **2-Column Responsive Layout**:
+        - `Purpose *`: Investment, End-use (Primary Residence), Capital Appreciation, Rental Income, Holiday Home, Relocation.
+        - `Budget (AED) *`: Pre-formatted range input with clear/reset button (e.g. `10,000,000 - 15,000,000`).
+        - `Property Type *`: Villa, Apartment, Townhouse, Penthouse, Duplex, Mansion, Plot, Commercial.
+        - `Preferred Location(s)`: Interactive multi-location tag chips (`The Oasis ✕`, `Dubai Hills ✕`) + quick add selector from Dubai's prime master communities.
+        - `Bedrooms`: Studio, 1, 2, 3, 4 – 5, 6+.
+        - `Timeline *`: Immediate (Ready to buy), Within 30 days, Within 3 months, 3 – 6 months, Flexible.
+        - `Payment Method`: Cash / Mortgage, Cash Only, Mortgage (Pre-approved), Developer Payment Plan, Crypto, 1 – 2 Cheques.
+        - `Preference`: Ready & Off-plan, Ready Only, Off-plan Only, Near Handover.
+        - `Additional Requirements / Notes`: Full-width discussion notes textarea.
+    - **Section 3 — Assignment & 1-Click Submission**:
+      - `[✓] Assign to Sales Now` checkbox with dynamic Sales Manager / Agent dropdown.
+      - Full-width gold gradient CTA button: `Create Qualified Lead`.
+  - **Backend API Endpoints (`UserController.php`, `ContactController.php`, `routes/api.php`)**:
+    - **`GET /api/users/sales-managers`**: Returns a list of active users eligible as Sales Managers, filtering by manager roles (`super_admin`, `sales_manager`, `manager`, `sales_head`) and sales departments with `is_active = true`.
+    - **`POST /api/contacts/{id}/qualify-handover`**: Dedicated qualification and handover endpoint. Accepts full structured criteria (`lead_type`, `sub_type`, `purpose`, `budget`, `property_type`, `preferred_locations`, `bedrooms`, `timeline`, `payment_method`, `preference`, `qualification_notes`, `sales_manager_name`, `assign_to_sales_now`). Parses numerical budgets, updates contact state to `assigned`, links/updates an Opportunity in `stage = 'qualified'`, creates/updates `buyer_qualifications`, and logs an audit activity with `type = 'call'`, `call_outcome = 'Qualified'`.
+  - **Omnipresent UI Entry Points**:
+    - **Table Actions Column (`page.tsx`, `queue/page.tsx`)**: Permanent gold `⭐ Qualify` button added in the permanent `Actions` column for immediate 1-click qualification.
+    - **Contact Drawer (`ContactDrawer.tsx`)**: Added `⭐ Qualify & Handover` action button in both the header metadata bar and the action buttons footer.
+    - **Contact Detail Popup Modal (`ContactDetailModal.tsx`)**: Integrated `⭐ Qualify & Handover` button directly in the modal footer.
+    - **3CX Softphone Call Outcome Dialer (`callDialer.ts`)**: Added `⭐ Qualified (Handover to Sales Manager)` directly to the top of call outcome options.
+
 ## ⚙️ Installation & Running Instructions
 
 ### 1. Database (MySQL RDBMS)
@@ -3303,6 +3416,7 @@ FSadvisory-crm/
 │   │   │   ├── leads/[id]/edit/page.tsx       # Full Edit Lead Page
 │   │   │   ├── owner-data/page.tsx            # Title Deed Owner Registry
 │   │   │   ├── queue/page.tsx                 # Daily Telesales Desk
+│   │   │   ├── follow-ups/page.tsx            # Dedicated Follow-Ups & Callbacks Desk
 │   │   │   ├── opportunities/                 # Opportunity Workspace
 │   │   │   ├── pipeline/page.tsx              # Sales Pipeline Kanban
 │   │   │   ├── appointments/page.tsx          # Appointments Desk Route
@@ -3315,7 +3429,11 @@ FSadvisory-crm/
 │   │   │   ├── settings/page.tsx              # Settings & Distribution Engine
 │   │   │   └── login/page.tsx                 # Authentication & Approval Notice
 │   │   ├── components/                        # Reusable UI & Modal components
+│   │   │   ├── QualifyLeadModal.tsx           # Telesales Lead Qualification & Sales Manager Handover Modal
+│   │   │   ├── ConfirmHandoverModal.tsx       # Sales Manager Review, Re-Qualification & Deal Confirmation Modal
+│   │   │   ├── OwnerSheetPopupModal.tsx       # 2-Column Owner Data Sheet Popup Form & Activity Logger
 │   │   │   ├── SendEmailModal.tsx             # Luxury Property Email Dispatcher
+│   │   │   ├── MyEmailSettingsModal.tsx       # Per-User Personal SMTP Credentials & Test Modal
 │   │   │   ├── ContactDetailModal.tsx         # Full read-only client profile popup
 │   │   │   ├── OwnerDetailModal.tsx           # Full read-only owner title deed popup
 │   │   │   ├── AdvancedFilterModal.tsx        # Multi-parameter advanced filter modal

@@ -22,6 +22,20 @@ export default function SendEmailModal({ opportunity, isOpen, onClose, onSuccess
   const [templateName, setTemplateName] = useState('offplan');
   const [attachments, setAttachments] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
+  const [emailConfigured, setEmailConfigured] = useState(true);
+  const [senderEmail, setSenderEmail] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetchApi('/my-email-settings')
+      .then((res) => {
+        if (res?.success) {
+          setEmailConfigured(!!res.email_configured);
+          setSenderEmail(res.settings?.smtp_username || '');
+        }
+      })
+      .catch(() => { });
+  }, [isOpen]);
 
   // Derive specs from opportunity
   const contact = opportunity?.contact || {};
@@ -188,7 +202,7 @@ Downtown Dubai, UAE`,
         Swal.fire({
           icon: 'success',
           title: 'Proposal Dispatched!',
-          text: `Official proposal delivered to ${recipientEmail} with Reply-To: ${agentEmail}`,
+          text: `Official proposal delivered from ${senderEmail || agentEmail} to ${recipientEmail}`,
           timer: 2500,
           showConfirmButton: false,
         });
@@ -410,8 +424,8 @@ Downtown Dubai, UAE`,
 
               <button
                 type="submit"
-                disabled={sending}
-                className="px-6 py-2 bg-[#081428] hover:bg-[#122444] text-[#C9A84C] font-bold rounded-lg shadow-sm transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                disabled={sending || !emailConfigured}
+                className="px-6 py-2 bg-[#081428] hover:bg-[#122444] text-[#C9A84C] font-bold rounded-lg shadow-sm transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {sending ? (
                   <>

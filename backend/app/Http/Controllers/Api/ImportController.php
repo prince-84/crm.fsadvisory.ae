@@ -861,7 +861,7 @@ class ImportController extends Controller
                     'phone' => mb_substr($row['phone'] ?? '', 0, 250, 'UTF-8'),
                     'secondary_phone' => !empty($row['secondary_phone']) ? mb_substr($row['secondary_phone'], 0, 250, 'UTF-8') : (!empty($row['mobile_phone']) ? mb_substr($row['mobile_phone'], 0, 250, 'UTF-8') : null),
                     'email' => (!empty($row['email']) && str_contains($row['email'], '@')) ? mb_substr($row['email'], 0, 250, 'UTF-8') : null,
-                    'nationality' => !empty($row['nationality']) ? mb_substr($row['nationality'], 0, 100, 'UTF-8') : 'Emirati',
+                    'nationality' => !empty($row['nationality']) ? mb_substr($row['nationality'], 0, 100, 'UTF-8') : null,
                     'source' => !empty($finalSource) ? mb_substr($finalSource, 0, 250, 'UTF-8') : 'Database',
                     'lead_type' => !empty($row['lead_type']) ? (str_contains(strtolower($row['lead_type']), 'paid') ? 'Paid' : (str_contains(strtolower($row['lead_type']), 'organic') ? 'Organic' : 'Warm')) : (!empty($row['traffic_type']) ? (str_contains(strtolower($row['traffic_type']), 'paid') ? 'Paid' : 'Warm') : 'Warm'),
                     'state' => $contactState,

@@ -994,6 +994,14 @@ export default function LeadPoolPage() {
         );
 
       case 'opportunity': {
+        if (!hasPermission('deals.view')) {
+          return (
+            <td key={colKey} className="p-3 text-slate-400 text-xs">
+              —
+            </td>
+          );
+        }
+
         const opps: any[] = Array.isArray(ct.opportunities) && ct.opportunities.length > 0 
           ? ct.opportunities 
           : (ct.active_opportunity ? [ct.active_opportunity] : (opp ? [opp] : []));

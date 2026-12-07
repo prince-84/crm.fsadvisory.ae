@@ -7,6 +7,8 @@ import ContactDrawer from '@/components/ContactDrawer';
 import CreateContactModal from '@/components/CreateContactModal';
 import CreateLeadModal from '@/components/CreateLeadModal';
 import CreateOpportunityModal from '@/components/CreateOpportunityModal';
+import QualifyLeadModal from '@/components/QualifyLeadModal';
+import ConfirmHandoverModal from '@/components/ConfirmHandoverModal';
 import ImportLeadsModal from '@/components/ImportLeadsModal';
 import OpportunityQuickViewModal from '@/components/OpportunityQuickViewModal';
 import AdvancedFilterModal, { AdvancedFiltersState, INITIAL_ADVANCED_FILTERS } from '@/components/AdvancedFilterModal';
@@ -98,8 +100,29 @@ export default function LeadPoolPage() {
   const [activeAgents, setActiveAgents] = useState<any[]>([]);
   const [canViewLeads, setCanViewLeads] = useState<boolean | null>(null);
   const [currentUser, setCurrentUser] = useState<any>(null);
-  const [selectedOwner, setSelectedOwner] = useState<string>('auto');
+  const [selectedOwner, setSelectedOwner] = useState<string>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = localStorage.getItem('crm_user');
+        if (raw) {
+          const u = JSON.parse(raw);
+          const canViewAll = isSuperUser(u) || (u?.permissions && (u.permissions.includes('*') || u.permissions.includes('leads.view_all') || u.permissions.includes('leads.filter_agent')));
+          if (!canViewAll && u?.name) return u.name;
+        }
+      }
+    } catch {}
+    return 'auto';
+  });
   const [mounted, setMounted] = useState<boolean>(false);
+
+  const isTelesales = Boolean(
+    currentUser && (
+      (currentUser.role || '').toLowerCase().includes('telesales') ||
+      (currentUser.department || '').toLowerCase().includes('telesales')
+    )
+  );
+  const canWorkOpportunities = !isTelesales && (isSuperUser(currentUser) || hasPermission('deals.view'));
+  const canCreateOpportunities = !isTelesales && (isSuperUser(currentUser) || hasPermission('deals.create'));
 
   // Real-time 10-minute follow-up alerts state
   const [upcomingAlerts, setUpcomingAlerts] = useState<any[]>([]);
@@ -323,6 +346,20 @@ export default function LeadPoolPage() {
   const [selectedCallOutcome, setSelectedCallOutcome] = useState<string>('all');
   const [opportunityModalContact, setOpportunityModalContact] = useState<any | null>(null);
   const [isOpportunityModalOpen, setIsOpportunityModalOpen] = useState<boolean>(false);
+  const [qualifyModalContact, setQualifyModalContact] = useState<any | null>(null);
+  const [isQualifyModalOpen, setIsQualifyModalOpen] = useState<boolean>(false);
+  const [confirmModalContact, setConfirmModalContact] = useState<any | null>(null);
+  const [isConfirmModalOpen, setIsConfirmModalOpen] = useState<boolean>(false);
+
+  const handleOpenQualifyModal = (contact: any) => {
+    setQualifyModalContact(contact);
+    setIsQualifyModalOpen(true);
+  };
+
+  const handleOpenConfirmModal = (contact: any) => {
+    setConfirmModalContact(contact);
+    setIsConfirmModalOpen(true);
+  };
   
   // Date Range Calendar State (filters created_at in database)
   const [dateRange, setDateRange] = useState<DateRangeValue>({
@@ -351,19 +388,31 @@ export default function LeadPoolPage() {
   const fetchCallingStats = useCallback(async () => {
     setLoadingCallingStats(true);
     try {
-      const ownerParam = selectedOwner && selectedOwner !== 'auto' && selectedOwner !== 'all' ? selectedOwner : '';
-      const queryStr = ownerParam ? `?user_name=${encodeURIComponent(ownerParam)}` : '';
+      let raw = typeof window !== 'undefined' ? localStorage.getItem('crm_user') : null;
+      let user = currentUser;
+      if (!user && raw) {
+        try { user = JSON.parse(raw); } catch {}
+      }
+
+      const canViewAll = isSuperUser(user) || (user?.permissions && (user.permissions.includes('*') || user.permissions.includes('leads.view_all') || user.permissions.includes('leads.filter_agent')));
+
+      let targetOwner = selectedOwner;
+      if (!canViewAll && user?.name) {
+        targetOwner = user.name;
+      }
+      const ownerParam = targetOwner && targetOwner !== 'auto' && targetOwner !== 'all' ? targetOwner : '';
+      const queryStr = ownerParam ? `?user_name=${encodeURIComponent(ownerParam)}&leads_desk=1` : '?leads_desk=1';
       const res = await fetchApi(`/activities/calling-summary${queryStr}`);
       if (res && res.success) {
         setCallingStats({
           calls_made: res.calls_made || 0,
           leads_called: res.leads_called || 0,
-          total_assigned: res.total_assigned || 0,
+          total_assigned: res.total_assigned ?? 0,
           connected_calls: res.connected_calls || 0,
           connection_rate: res.connection_rate || 0,
           total_minutes: res.total_minutes || 0,
           talk_time_formatted: res.talk_time_formatted || '0m',
-          remaining_leads: res.remaining_leads || 0,
+          remaining_leads: res.remaining_leads ?? 0,
         });
       }
     } catch (err) {
@@ -371,7 +420,7 @@ export default function LeadPoolPage() {
     } finally {
       setLoadingCallingStats(false);
     }
-  }, [selectedOwner]);
+  }, [selectedOwner, currentUser]);
 
   useEffect(() => {
     fetchCallingStats();
@@ -390,9 +439,9 @@ export default function LeadPoolPage() {
     };
   }, [fetchCallingStats]);
 
-  // Top Tabs State: 'all' | 'new' | 'lead_pool' | 'contacted' | 'overdue' | 'opportunities' | 'unassigned' | 'duplicate' | 'deleted'
-  const [activeTab, setActiveTab] = useState<'all' | 'new' | 'lead_pool' | 'contacted' | 'overdue' | 'opportunities' | 'unassigned' | 'duplicate' | 'deleted'>('all');
-  const [tabCounts, setTabCounts] = useState({ all: 0, new: 0, lead_pool: 0, contacted: 0, overdue: 0, opportunities: 0, unassigned: 0, duplicate: 0, deleted: 0 });
+  // Top Tabs State: 'all' | 'new' | 'lead_pool' | 'contacted' | 'overdue' | 'qualified' | 'opportunities' | 'unassigned' | 'duplicate' | 'deleted'
+  const [activeTab, setActiveTab] = useState<'all' | 'new' | 'lead_pool' | 'contacted' | 'overdue' | 'qualified' | 'opportunities' | 'unassigned' | 'duplicate' | 'deleted'>('all');
+  const [tabCounts, setTabCounts] = useState({ all: 0, new: 0, lead_pool: 0, contacted: 0, overdue: 0, qualified: 0, opportunities: 0, unassigned: 0, duplicate: 0, deleted: 0 });
   const [isQuickViewModalOpen, setIsQuickViewModalOpen] = useState(false);
   const [quickViewContact, setQuickViewContact] = useState<any | null>(null);
 
@@ -442,6 +491,7 @@ export default function LeadPoolPage() {
     phone: true,
     lead_type: true,
     call_status: true,
+    qualified_by: true,
     source: true,
     assigned_owner: true,
     created_at: true,
@@ -484,6 +534,7 @@ export default function LeadPoolPage() {
     'phone',
     'lead_type',
     'call_status',
+    'qualified_by',
     'source',
     'assigned_owner',
     'created_at',
@@ -642,6 +693,7 @@ export default function LeadPoolPage() {
     { key: 'phone', label: 'Primary Phone', category: 'Client Details' },
     { key: 'lead_type', label: 'Lead Type', category: 'Core' },
     { key: 'call_status', label: 'Call Status', category: 'Core' },
+    { key: 'qualified_by', label: 'Qualified By', category: 'Core' },
     { key: 'source', label: 'Source', category: 'Core' },
     { key: 'assigned_owner', label: 'Assigned Owner', category: 'SLA & Owner' },
     { key: 'created_at', label: 'Created Date', category: 'Client Details' },
@@ -831,6 +883,66 @@ export default function LeadPoolPage() {
               <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping shrink-0" />
               <span>NEW</span>
             </span>
+          </td>
+        );
+      }
+
+      case 'qualified_by': {
+        const qBy = ct.qualified_by || (ct.latest_call_outcome === 'Qualified' ? (opp?.originating_agent_name || 'Tele Sales') : null);
+        const isPending = ct.qualification_status === 'pending_manager_approval';
+        const isApproved = ct.qualification_status === 'approved';
+        const isRejected = ct.qualification_status === 'rejected';
+
+        return (
+          <td key={colKey} className="p-3 whitespace-nowrap">
+            {qBy ? (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span 
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider shadow-2xs border ${
+                    isPending 
+                      ? 'bg-amber-100/90 text-amber-950 border-amber-300' 
+                      : isApproved
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : isRejected
+                      ? 'bg-red-50 text-red-800 border-red-300'
+                      : 'bg-amber-50 text-amber-900 border-amber-300'
+                  }`}
+                  title={`Qualified by Tele Sales: ${qBy}${isPending ? ' — Awaiting Manager Confirmation' : isApproved ? ' — Handover Approved' : ''}`}
+                >
+                  <Sparkles className="w-3 h-3 text-[#C8A147] shrink-0" />
+                  <span>Qualified by Tele Sales</span>
+                  {qBy && qBy !== 'Tele Sales' && (
+                    <span className="text-[9px] font-bold text-amber-800 bg-amber-200/80 px-1 rounded">({qBy})</span>
+                  )}
+                  {isPending && (
+                    <span className="text-[9px] font-extrabold bg-amber-500 text-white px-1.5 py-0.2 rounded-full uppercase ml-1 animate-pulse">
+                      Pending
+                    </span>
+                  )}
+                  {isApproved && (
+                    <span className="text-[9px] font-bold text-emerald-700 bg-emerald-100 px-1 rounded uppercase ml-1">
+                      ✓ Approved
+                    </span>
+                  )}
+                </span>
+
+                {isPending && !isTelesales && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenConfirmModal(ct);
+                    }}
+                    className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-[#081428] hover:bg-[#C8A147] text-[#C8A147] hover:text-[#081428] border border-[#C8A147] transition-all cursor-pointer shadow-2xs shrink-0"
+                    title="Review Tele Sales qualification & create Opportunity"
+                  >
+                    Confirm Deal
+                  </button>
+                )}
+              </div>
+            ) : (
+              <span className="text-slate-400 text-xs">—</span>
+            )}
           </td>
         );
       }
@@ -1090,6 +1202,14 @@ export default function LeadPoolPage() {
         );
 
       case 'opportunity': {
+        if (!canWorkOpportunities) {
+          return (
+            <td key={colKey} className="p-3 text-slate-400 text-xs">
+              —
+            </td>
+          );
+        }
+
         const opps: any[] = Array.isArray(ct.opportunities) && ct.opportunities.length > 0 
           ? ct.opportunities 
           : (ct.active_opportunity ? [ct.active_opportunity] : (opp ? [opp] : []));
@@ -1270,8 +1390,15 @@ export default function LeadPoolPage() {
         );
 
       case 'next_action': {
-        const nextActionVal = ct.next_action || opp?.next_action || '—';
-        return <td key={colKey} className="p-3 text-slate-600 max-w-[180px] truncate">{nextActionVal}</td>;
+        const rawNextAction = ct.next_action || opp?.next_action || '—';
+        const nextActionVal = String(rawNextAction).replace(/^⭐\s*/, '');
+        return (
+          <td key={colKey} className="p-3 text-slate-600 min-w-[210px] max-w-[270px]">
+            <div className="whitespace-normal break-words leading-snug text-xs">
+              {nextActionVal}
+            </div>
+          </td>
+        );
       }
 
       case 'next_action_due_at': {
@@ -1354,24 +1481,40 @@ export default function LeadPoolPage() {
                   <PhoneCall className="w-3.5 h-3.5" />
                 </button>
 
+                {/* Qualify Lead & Handover to Sales Manager */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleOpenQualifyModal(ct);
+                  }}
+                  className="p-1.5 bg-amber-50 hover:bg-[#C8A147] hover:text-[#081428] text-[#C8A147] rounded border border-[#C8A147]/40 transition-all cursor-pointer shadow-2xs font-bold text-[10px] inline-flex items-center gap-1"
+                  title="Qualify Lead & Handover to Sales Manager"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">Qualify</span>
+                </button>
+
                 {/* 2. Open Deal / Create Opportunity */}
-                {opp && Number(opp.id) > 0 ? (
-                  <Link
-                    href={`/opportunities/${opp.id}`}
-                    className="p-1.5 bg-slate-50 hover:bg-[#081428] hover:text-[#C8A147] text-slate-600 rounded border border-slate-200 transition-colors cursor-pointer inline-flex items-center justify-center"
-                    title="Open Opportunity Deal Pipeline"
-                  >
-                    <Briefcase className="w-3.5 h-3.5 text-[#C8A147]" />
-                  </Link>
-                ) : (
-                  <button
-                    onClick={() => handleOpenOpportunityModalForContact(ct)}
-                    className="p-1.5 bg-[#C8A147]/10 hover:bg-[#C8A147] hover:text-[#081428] text-[#C8A147] rounded border border-[#C8A147]/30 transition-colors cursor-pointer"
-                    title="Create Opportunity from Lead"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                {canWorkOpportunities ? (
+                  opp && Number(opp.id) > 0 ? (
+                    <Link
+                      href={`/opportunities/${opp.id}`}
+                      className="p-1.5 bg-slate-50 hover:bg-[#081428] hover:text-[#C8A147] text-slate-600 rounded border border-slate-200 transition-colors cursor-pointer inline-flex items-center justify-center"
+                      title="Open Opportunity Deal Pipeline"
+                    >
+                      <Briefcase className="w-3.5 h-3.5 text-[#C8A147]" />
+                    </Link>
+                  ) : canCreateOpportunities ? (
+                    <button
+                      onClick={() => handleOpenOpportunityModalForContact(ct)}
+                      className="p-1.5 bg-[#C8A147]/10 hover:bg-[#C8A147] hover:text-[#081428] text-[#C8A147] rounded border border-[#C8A147]/30 transition-colors cursor-pointer"
+                      title="Create Opportunity from Lead"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null
+                ) : null}
 
                 {/* 3. View Lead Details */}
                 <button
@@ -1569,7 +1712,7 @@ export default function LeadPoolPage() {
       }
 
       setStats(res.stats || { total: 0, available: 0, active: 0, reactivation: 0, duplicates: 0, new_leads: 0, contacted: 0, contacted_today: 0, overdue: 0 });
-      setTabCounts(res.tab_counts || { all: 0, new: 0, lead_pool: 0, contacted: 0, overdue: 0, unassigned: 0, duplicate: 0, deleted: 0 });
+      setTabCounts(res.tab_counts || { all: 0, new: 0, lead_pool: 0, contacted: 0, overdue: 0, qualified: 0, opportunities: 0, unassigned: 0, duplicate: 0, deleted: 0 });
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('crm_new_leads_count', { detail: res.tab_counts?.new ?? 0 }));
       }
@@ -2042,12 +2185,14 @@ export default function LeadPoolPage() {
                 { id: 'new', label: 'New', count: tabCounts.new },
                 { id: 'lead_pool', label: 'Lead Pool', count: tabCounts.lead_pool },
                 { id: 'overdue', label: 'Overdue', count: tabCounts.overdue },
-                { id: 'opportunities', label: 'Opportunity Quick View', count: tabCounts.opportunities || 0 },
+                { id: 'qualified', label: '⭐ Qualified', count: tabCounts.qualified || 0 },
+                ...(canWorkOpportunities ? [{ id: 'opportunities', label: 'Opportunity Quick View', count: tabCounts.opportunities || 0 }] : []),
                 { id: 'deleted', label: 'Deleted', count: tabCounts.deleted },
               ].map((tab) => {
                 const isActive = activeTab === tab.id;
                 const isNewTab = tab.id === 'new';
                 const isLeadPoolTab = tab.id === 'lead_pool';
+                const isQualifiedTab = tab.id === 'qualified';
 
                 let tabClasses = 'border-transparent text-[#6E6E6E] hover:text-[#081428] hover:border-slate-300';
                 let badgeClasses = 'bg-slate-100 text-[#6E6E6E] border border-slate-200';
@@ -2059,6 +2204,9 @@ export default function LeadPoolPage() {
                   } else if (isLeadPoolTab) {
                     tabClasses = 'border-blue-600 text-blue-600 bg-blue-50/50';
                     badgeClasses = 'bg-blue-600 text-white font-bold';
+                  } else if (isQualifiedTab) {
+                    tabClasses = 'border-[#C8A147] text-amber-900 bg-amber-50/60';
+                    badgeClasses = 'bg-[#C8A147] text-[#081428] font-black';
                   } else {
                     tabClasses = 'border-[#C8A147] text-[#081428]';
                     badgeClasses = 'bg-[#081428] text-[#C8A147]';
@@ -2070,6 +2218,9 @@ export default function LeadPoolPage() {
                   } else if (isLeadPoolTab) {
                     tabClasses = 'border-transparent text-blue-600 hover:text-blue-700 hover:border-blue-300';
                     badgeClasses = 'bg-blue-50 text-blue-700 border border-blue-200';
+                  } else if (isQualifiedTab) {
+                    tabClasses = 'border-transparent text-amber-800 hover:text-amber-950 hover:border-amber-300';
+                    badgeClasses = 'bg-amber-50 text-amber-900 border border-amber-200 font-bold';
                   }
                 }
 
@@ -2133,7 +2284,7 @@ export default function LeadPoolPage() {
                   <div>
                     <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block leading-tight">Total Leads</span>
                     <div className="font-extrabold text-[#081428] text-xs">
-                      {callingStats.total_assigned || tabCounts.all || 0}
+                      {callingStats.total_assigned ?? tabCounts.all ?? 0}
                     </div>
                   </div>
                 </div>
@@ -2191,7 +2342,7 @@ export default function LeadPoolPage() {
                   <div>
                     <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block leading-tight">Remaining</span>
                     <div className="font-extrabold text-[#081428] text-xs">
-                      {callingStats.remaining_leads} <span className="font-normal text-[10px] text-slate-400">leads</span>
+                      {callingStats.remaining_leads ?? 0} <span className="font-normal text-[10px] text-slate-400">leads</span>
                     </div>
                   </div>
                 </div>
@@ -2648,10 +2799,11 @@ export default function LeadPoolPage() {
         contact={selectedContact}
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
-        onCreateOpportunity={(ct) => {
+        allowOpportunityCreation={canCreateOpportunities}
+        onCreateOpportunity={canCreateOpportunities ? (ct) => {
           setIsDrawerOpen(false);
           handleOpenOpportunityModalForContact(ct);
-        }}
+        } : undefined}
         onQuickCall={async (ct) => {
           await handleQuickCall(ct);
           if (ct?.id) {
@@ -2663,6 +2815,36 @@ export default function LeadPoolPage() {
         }}
         onContactUpdated={() => {
           loadData(currentPage);
+        }}
+        onQualify={(ct) => handleOpenQualifyModal(ct)}
+        onConfirmHandover={!isTelesales ? (ct) => handleOpenConfirmModal(ct) : undefined}
+      />
+
+      {/* Qualify & Sales Manager Handover Modal */}
+      <QualifyLeadModal
+        isOpen={isQualifyModalOpen}
+        onClose={() => {
+          setIsQualifyModalOpen(false);
+          setQualifyModalContact(null);
+        }}
+        contact={qualifyModalContact}
+        onSuccess={() => {
+          loadData(currentPage);
+          if (isDrawerOpen) setIsDrawerOpen(false);
+        }}
+      />
+
+      {/* Confirm & Re-Qualify Deal Handover Modal */}
+      <ConfirmHandoverModal
+        isOpen={isConfirmModalOpen}
+        onClose={() => {
+          setIsConfirmModalOpen(false);
+          setConfirmModalContact(null);
+        }}
+        contact={confirmModalContact}
+        onSuccess={() => {
+          loadData(currentPage);
+          if (isDrawerOpen) setIsDrawerOpen(false);
         }}
       />
 

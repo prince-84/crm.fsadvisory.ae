@@ -30,7 +30,9 @@ interface ContactDetailModalProps {
   contact: any | null;
   isOpen: boolean;
   onClose: () => void;
-  onCreateOpportunity: (contact: any) => void;
+  onCreateOpportunity?: (contact: any) => void;
+  onQualify?: (contact: any) => void;
+  onConfirmHandover?: (contact: any) => void;
 }
 
 export default function ContactDetailModal({
@@ -38,6 +40,8 @@ export default function ContactDetailModal({
   isOpen,
   onClose,
   onCreateOpportunity,
+  onQualify,
+  onConfirmHandover,
 }: ContactDetailModalProps) {
   const [showPhone, setShowPhone] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -443,14 +447,16 @@ export default function ContactDetailModal({
                 <p className="text-xs text-[#6E6E6E]">
                   No active opportunity deal currently linked to this client.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => onCreateOpportunity(contact)}
-                  className="px-4 py-2 bg-[#C8A147] hover:bg-[#b48e35] text-[#081428] font-bold text-xs rounded-lg transition-colors shadow-2xs inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Create Opportunity Now</span>
-                </button>
+                {onCreateOpportunity && (
+                  <button
+                    type="button"
+                    onClick={() => onCreateOpportunity(contact)}
+                    className="px-4 py-2 bg-[#C8A147] hover:bg-[#b48e35] text-[#081428] font-bold text-xs rounded-lg transition-colors shadow-2xs inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Create Opportunity Now</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -798,6 +804,36 @@ export default function ContactDetailModal({
               <span>Dial via 3CX</span>
             </button>
 
+            {contact?.qualification_status === 'pending_manager_approval' && onConfirmHandover && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onConfirmHandover(contact);
+                }}
+                className="px-4 py-2 bg-[#081428] hover:bg-[#C8A147] text-[#C8A147] hover:text-[#081428] font-bold text-xs rounded-lg shadow-md transition-all flex items-center gap-1.5 cursor-pointer border border-[#C8A147]"
+                title="Review Tele Sales qualification & create Opportunity"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>⭐ Review & Confirm Deal</span>
+              </button>
+            )}
+
+            {onQualify && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onQualify(contact);
+                }}
+                className="px-3.5 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-bold text-xs rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer border border-amber-600"
+                title="Qualify Lead & Handover to Sales Manager"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-white" />
+                <span>⭐ Qualify & Handover</span>
+              </button>
+            )}
+
             {activeOpp ? (
               <Link
                 href={`/opportunities/${activeOpp.id}`}
@@ -808,7 +844,7 @@ export default function ContactDetailModal({
                 <span>Open Opportunity Deal</span>
                 <ExternalLink className="w-3 h-3 opacity-60" />
               </Link>
-            ) : (
+            ) : onCreateOpportunity ? (
               <button
                 type="button"
                 onClick={() => onCreateOpportunity(contact)}
@@ -817,7 +853,7 @@ export default function ContactDetailModal({
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Create Opportunity</span>
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </div>

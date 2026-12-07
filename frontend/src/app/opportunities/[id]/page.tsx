@@ -6,6 +6,8 @@ import Sidebar from '@/components/Sidebar';
 import SalesHandoverModal from '@/components/SalesHandoverModal';
 import SendEmailModal from '@/components/SendEmailModal';
 import SearchableSelect from '@/components/SearchableSelect';
+import AccessDenied from '@/components/AccessDenied';
+import { hasPermission, isSuperUser } from '@/lib/permissions';
 import { fetchApi, API_BASE_URL } from '@/lib/api';
 import { 
   Building2, User, Phone, Mail, Clock, ShieldCheck, Flame, 
@@ -208,6 +210,39 @@ export default function OpportunityWorkspacePage({ params }: { params: Promise<{
   const [sendingOppWhatsApp, setSendingOppWhatsApp] = useState(false);
   const [isHandoverModalOpen, setIsHandoverModalOpen] = useState(false);
   const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
+  const [userEmailConfigured, setUserEmailConfigured] = useState(false);
+
+  useEffect(() => {
+    const checkLocalUser = () => {
+      try {
+        const raw = localStorage.getItem('crm_user') || localStorage.getItem('user');
+        if (raw) {
+          const u = JSON.parse(raw);
+          setUserEmailConfigured(!!u.email_configured);
+        }
+      } catch { }
+    };
+    const fetchServerEmailStatus = async () => {
+      try {
+        const res = await fetchApi('/my-email-settings');
+        if (res?.success) {
+          setUserEmailConfigured(!!res.email_configured);
+        }
+      } catch { }
+    };
+    checkLocalUser();
+    fetchServerEmailStatus();
+    const onUpdated = () => {
+      checkLocalUser();
+      fetchServerEmailStatus();
+    };
+    window.addEventListener('crm_user_updated', onUpdated);
+    window.addEventListener('user-email-settings-updated', onUpdated);
+    return () => {
+      window.removeEventListener('crm_user_updated', onUpdated);
+      window.removeEventListener('user-email-settings-updated', onUpdated);
+    };
+  }, []);
 
   // Section 3: Opportunity Requirements & Deal Specs (matching Lead Pool form)
   const [opportunityType, setOpportunityType] = useState('buyer');
@@ -707,6 +742,18 @@ export default function OpportunityWorkspacePage({ params }: { params: Promise<{
     );
   }
 
+  if (!hasPermission('deals.view')) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] text-[#1A1A1A] flex font-['Poppins',sans-serif]">
+        <Sidebar />
+        <div className="flex-1 pl-56 flex flex-col min-w-0">
+          <Navbar />
+          <AccessDenied moduleName="Opportunity Workspace" requiredPermission="deals.view" />
+        </div>
+      </div>
+    );
+  }
+
   if (loadError || (!loading && !opp)) {
     return (
       <div className="min-h-screen bg-[#FAF8F5] text-[#1A1A1A] flex font-['Poppins',sans-serif]">
@@ -805,11 +852,22 @@ export default function OpportunityWorkspacePage({ params }: { params: Promise<{
 
                 <button
                   onClick={() => setIsEmailModalOpen(true)}
-                  className="px-3 py-1.5 bg-[#0F2244] hover:bg-[#1A335E] text-[#C9A84C] border border-[#C9A84C]/40 font-bold text-xs rounded-lg shadow-2xs transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Send luxury property proposal, viewing invitation, or CMA valuation via official SMTP"
+                  disabled={!userEmailConfigured}
+                  className={`px-3 py-1.5 font-bold text-xs rounded-lg shadow-2xs transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    userEmailConfigured
+                      ? 'bg-[#0F2244] hover:bg-[#1A335E] text-[#C9A84C] border border-[#C9A84C]/40 cursor-pointer'
+                      : 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed opacity-70'
+                  }`}
+                  title={
+                    userEmailConfigured
+                      ? 'Send luxury property proposal, viewing invitation, or CMA valuation via your personal email'
+                      : 'Email disabled: Please configure your personal email in Profile → My Email Settings'
+                  }
                 >
-                  <Mail className="w-3.5 h-3.5 text-[#C9A84C] shrink-0" />
-                  <span className="whitespace-nowrap">Send Property Email</span>
+                  <Mail className={`w-3.5 h-3.5 shrink-0 ${userEmailConfigured ? 'text-[#C9A84C]' : 'text-slate-400'}`} />
+                  <span className="whitespace-nowrap">
+                    {userEmailConfigured ? 'Send Property Email' : 'Email Disabled (Setup Required)'}
+                  </span>
                 </button>
 
                 <button

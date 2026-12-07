@@ -20,6 +20,16 @@ class OwnerRecord extends Model
         'deleted_at' => 'datetime',
     ];
 
+    public function folder()
+    {
+        return $this->belongsTo(OwnerFolder::class, 'folder_id');
+    }
+
+    public function activities()
+    {
+        return $this->hasMany(OwnerActivity::class, 'owner_record_id')->latest();
+    }
+
     /**
      * Scope to search across owner name, property name, building, area, and phones
      */

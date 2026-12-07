@@ -40,11 +40,8 @@ Route::get('/3cx/recordings/{id}/stream', [CallRecordingController::class, 'stre
 Route::post('/whatsapp/webhook', [WhatsAppController::class, 'webhook']);
 Route::post('/whatsapp/sync-phone-data', [WhatsAppController::class, 'syncPhoneData']);
 Route::post('/whatsapp/sync-qr', [WhatsAppController::class, 'syncQr']);
-Route::post('/whatsapp/channels/{id}/pair-confirm', [WhatsAppController::class, 'pairConfirm']);
-Route::post('/whatsapp/channels/{id}/disconnect', [WhatsAppController::class, 'disconnect']);
 Route::get('/whatsapp/media/{filename}', [WhatsAppController::class, 'serveMedia'])->where('filename', '.*');
 Route::get('/whatsapp/messages/{id}/media', [WhatsAppController::class, 'streamMessageMedia']);
-Route::post('/whatsapp/messages/{id}/fetch-media', [WhatsAppController::class, 'fetchMessageMedia']);
 // Global Table Column Persistence Settings (Cross-User & Cross-Browser)
 Route::get('/table-columns/{table}', [TableColumnSettingController::class, 'getSettings']);
 Route::post('/table-columns/{table}', [TableColumnSettingController::class, 'saveSettings']);
@@ -56,6 +53,7 @@ Route::middleware(['crm.auth'])->group(function () {
     Route::get('/auth/me', [AuthController::class, 'me']);
 
     // User & Permissions routes
+    Route::get('/users/sales-managers', [UserController::class, 'salesManagers']);
     Route::get('/users', [UserController::class, 'index']);
     Route::post('/users', [UserController::class, 'store']);
     Route::post('/users/force-logout-all', [UserController::class, 'forceLogoutAll']);
@@ -81,6 +79,8 @@ Route::middleware(['crm.auth'])->group(function () {
     // Lead Pool Contacts CRUD & Assignment
     Route::get('/contacts', [ContactController::class, 'index']);
     Route::get('/contacts/upcoming-alerts', [ContactController::class, 'upcomingAlerts']);
+    Route::get('/follow-ups', [ContactController::class, 'followUps']);
+    Route::post('/contacts/{id}/reschedule-followup', [ContactController::class, 'rescheduleFollowUp']);
     Route::post('/contacts', [ContactController::class, 'store']);
     Route::post('/webhooks/leads', [ContactController::class, 'store']);
     Route::post('/contacts/bulk-assign', [ContactController::class, 'bulkAssign']);
@@ -94,6 +94,9 @@ Route::middleware(['crm.auth'])->group(function () {
     Route::put('/contacts/{id}', [ContactController::class, 'update']);
     Route::post('/contacts/{id}/claim', [ContactController::class, 'claim']);
     Route::post('/contacts/{id}/reassign', [ContactController::class, 'reassign']);
+    Route::post('/contacts/{id}/qualify-handover', [ContactController::class, 'qualifyHandover']);
+    Route::post('/contacts/{id}/confirm-handover', [ContactController::class, 'confirmHandover']);
+    Route::post('/contacts/{id}/reject-handover', [ContactController::class, 'rejectHandover']);
     Route::post('/contacts/{id}/snooze-followup', [ContactController::class, 'snoozeFollowUp']);
     Route::delete('/contacts/{id}', [ContactController::class, 'destroy']);
     Route::post('/contacts/{id}/restore', [ContactController::class, 'restore']);
@@ -147,6 +150,9 @@ Route::middleware(['crm.auth'])->group(function () {
     // WhatsApp Wazzup-Style Integration Routes
     Route::get('/whatsapp/channels', [WhatsAppController::class, 'channels']);
     Route::post('/whatsapp/channels/generate-qr', [WhatsAppController::class, 'generateQr']);
+    Route::post('/whatsapp/channels/{id}/pair-confirm', [WhatsAppController::class, 'pairConfirm']);
+    Route::post('/whatsapp/channels/{id}/disconnect', [WhatsAppController::class, 'disconnect']);
+    Route::post('/whatsapp/messages/{id}/fetch-media', [WhatsAppController::class, 'fetchMessageMedia']);
     Route::get('/whatsapp/chats', [WhatsAppController::class, 'chats']);
     Route::post('/whatsapp/chats/start', [WhatsAppController::class, 'startChat']);
     Route::get('/whatsapp/contact-history', [WhatsAppController::class, 'contactHistory']);
@@ -178,6 +184,12 @@ Route::middleware(['crm.auth'])->group(function () {
     Route::get('/settings/email', [EmailSettingsController::class, 'getEmailSettings']);
     Route::post('/settings/email', [EmailSettingsController::class, 'saveEmailSettings']);
     Route::post('/settings/email/test', [EmailSettingsController::class, 'sendTestEmail']);
+
+    // Per-User Personal Email Settings (all authenticated users)
+    Route::get('/my-email-settings', [EmailSettingsController::class, 'getMyEmailSettings']);
+    Route::post('/my-email-settings', [EmailSettingsController::class, 'saveMyEmailSettings']);
+    Route::post('/my-email-settings/test', [EmailSettingsController::class, 'testMyEmailSettings']);
+    Route::delete('/my-email-settings', [EmailSettingsController::class, 'clearMyEmailSettings']);
 
     // Meta Conversions API (CAPI) Settings
     Route::get('/settings/meta-capi', [MetaCapiController::class, 'getSettings']);
@@ -229,9 +241,17 @@ Route::middleware(['crm.auth'])->group(function () {
     Route::post('/owner-data/import', [OwnerDataController::class, 'import']);
     Route::get('/owner-data/categories', [OwnerDataController::class, 'getCategories']);
     Route::post('/owner-data/categories', [OwnerDataController::class, 'storeCategory']);
+    Route::get('/owner-data/folders', [OwnerDataController::class, 'getFolders']);
+    Route::post('/owner-data/folders/{id}/assign', [OwnerDataController::class, 'assignFolder']);
+    Route::post('/owner-data/folders/assign-by-area', [OwnerDataController::class, 'assignFolderByArea']);
+    Route::delete('/owner-data/folders/{id}', [OwnerDataController::class, 'deleteFolder']);
+    Route::post('/owner-data/folders/delete-by-area', [OwnerDataController::class, 'deleteFolderByArea']);
     Route::get('/owner-data/{id}', [OwnerDataController::class, 'show']);
     Route::put('/owner-data/{id}', [OwnerDataController::class, 'update']);
     Route::post('/owner-data/{id}/claim', [OwnerDataController::class, 'claim']);
+    Route::get('/owner-data/{id}/activities', [OwnerDataController::class, 'getActivities']);
+    Route::post('/owner-data/{id}/activity', [OwnerDataController::class, 'logActivity']);
+    Route::post('/owner-data/{id}/convert-to-lead', [OwnerDataController::class, 'convertToLead']);
     Route::delete('/owner-data/{id}', [OwnerDataController::class, 'destroy']);
     Route::post('/owner-data/{id}/restore', [OwnerDataController::class, 'restore']);
 

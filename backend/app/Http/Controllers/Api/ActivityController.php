@@ -238,6 +238,20 @@ class ActivityController extends Controller
         $today = Carbon::today();
         $user = $request->query('user_name') ?: $request->query('assigned_owner');
 
+        $authUser = $request->user();
+        $canViewAll = $authUser && (
+            $authUser->id === 1 ||
+            strtolower($authUser->role ?? '') === 'super admin' ||
+            in_array('*', $authUser->effective_permissions ?? []) ||
+            in_array('leads.view_all', $authUser->effective_permissions ?? []) ||
+            in_array('leads.filter_agent', $authUser->effective_permissions ?? [])
+        );
+
+        // If non-admin / non-manager advisor or telesales agent, force scope strictly to their own profile
+        if (!$canViewAll && $authUser) {
+            $user = $authUser->name;
+        }
+
         // Base calls query strictly for Today
         $callsQuery = Activity::where('type', 'call')
             ->whereDate('created_at', $today);
@@ -356,8 +370,20 @@ class ActivityController extends Controller
                   ->orWhereNotIn('state', ['deleted', 'archived']);
             });
 
+        if ($request->boolean('leads_desk')) {
+            $totalAssignedQuery->where(function ($q) {
+                $q->where('is_imported', false)
+                  ->orWhereNull('is_imported');
+            });
+        }
+
         if ($user && $user !== 'all' && $user !== 'unassigned') {
-            $totalAssignedQuery->where('assigned_to', $user);
+            $totalAssignedQuery->where(function($q) use ($user) {
+                $q->where('assigned_to', $user)
+                  ->orWhereHas('opportunities', function($oppQ) use ($user) {
+                      $oppQ->where('current_owner_name', $user);
+                  });
+            });
         } else {
             $totalAssignedQuery->whereNotNull('assigned_to')
                 ->where('assigned_to', '!=', '')

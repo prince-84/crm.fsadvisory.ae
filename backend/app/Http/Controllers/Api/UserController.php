@@ -69,6 +69,30 @@ class UserController extends Controller
         ]);
     }
 
+    public function salesManagers()
+    {
+        $managers = User::where(function ($q) {
+            $q->where('role', 'like', '%manager%')
+              ->orWhere('role', 'like', '%admin%')
+              ->orWhere('role', 'like', '%sales%')
+              ->orWhere('role', 'like', '%advisor%')
+              ->orWhere('role', 'like', '%agent%')
+              ->orWhere('department', 'like', '%management%')
+              ->orWhere('department', 'like', '%sales%')
+              ->orWhere('id', 1);
+        })
+        ->where('role', 'not like', '%tele%')
+        ->where('department', 'not like', '%tele%')
+        ->where('is_active', true)
+        ->orderBy('name')
+        ->get(['id', 'name', 'email', 'role', 'department']);
+
+        return response()->json([
+            'success' => true,
+            'managers' => $managers,
+        ]);
+    }
+
     public function store(Request $request)
     {
         $validated = $request->validate([

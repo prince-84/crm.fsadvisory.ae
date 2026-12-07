@@ -15,8 +15,10 @@ class Contact extends Model
     protected $casts = [
         'last_activity_at' => 'datetime',
         'assigned_at' => 'datetime',
+        'qualified_at' => 'datetime',
         'next_action_due_at' => 'datetime',
         'is_imported' => 'boolean',
+        'pending_qualification_data' => 'array',
     ];
 
     protected $appends = [
@@ -25,6 +27,7 @@ class Contact extends Model
         'sub_source',
         'is_contacted',
         'latest_call_outcome',
+        'qualified_by',
     ];
 
     public function getLatestCallOutcomeAttribute()
@@ -104,6 +107,25 @@ class Contact extends Model
             return trim($matches[1]);
         }
         return $this->utm_source ?? null;
+    }
+
+    public function getQualifiedByAttribute($value)
+    {
+        if (!empty($value)) return $value;
+
+        // Fallback for previously qualified contacts: read from activity or opportunity
+        if ($this->latest_call_outcome === 'Qualified') {
+            if ($this->relationLoaded('activities') && $this->activities) {
+                $act = $this->activities->first(fn($a) => $a->call_outcome === 'Qualified' || str_contains($a->description ?? '', 'Qualified'));
+                if ($act && !empty($act->user_name)) return $act->user_name;
+            }
+            if ($this->relationLoaded('opportunity') && $this->opportunity && !empty($this->opportunity->originating_agent_name)) {
+                return $this->opportunity->originating_agent_name;
+            }
+            return 'Tele Sales';
+        }
+
+        return null;
     }
 
     public function getInquirySpecsAttribute()

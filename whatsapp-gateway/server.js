@@ -6,30 +6,64 @@
 
 const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
 const express = require('express');
-const cors    = require('cors');
-const QRCode  = require('qrcode');
-const fs      = require('fs');
-const path    = require('path');
+const cors = require('cors');
+const QRCode = require('qrcode');
+const fs = require('fs');
+const path = require('path');
 
-const app  = express();
+const app = express();
 const PORT = process.env.PORT || 5003;
 
-// ── Resilient Laravel Backend URL Resolver ─────────────────────────────────
-const CANDIDATE_LARAVEL_URLS = [
-  process.env.LARAVEL_API_URL,
-  process.env.LARAVEL_URL,
-  'https://api.fsadvisory.ae',
-  'http://127.0.0.1:8000',
-  'http://localhost:8000',
-  'http://127.0.0.1',
-  'http://localhost',
-].filter(Boolean);
+// ── Environment-Aware Laravel Backend URL Resolver ──────────────────────────
+function resolveCandidateLaravelUrls() {
+  let backendEnv = {};
+  try {
+    const envPath = path.join(__dirname, '..', 'backend', '.env');
+    if (fs.existsSync(envPath)) {
+      const content = fs.readFileSync(envPath, 'utf8');
+      for (const line of content.split(/\r?\n/)) {
+        const m = line.match(/^\s*(APP_ENV|APP_URL)\s*=\s*(.+?)\s*$/);
+        if (m) backendEnv[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+      }
+    }
+  } catch (_) {}
+
+  const isLocal =
+    process.env.NODE_ENV !== 'production' &&
+    (backendEnv.APP_ENV === 'local' || process.platform === 'win32');
+
+  if (isLocal) {
+    // Local dev: restrict to local Laravel endpoints so local messages never leak to production
+    return Array.from(new Set([
+      process.env.LARAVEL_API_URL,
+      process.env.LARAVEL_URL,
+      'http://127.0.0.1:8000',
+      'http://localhost:8000',
+      backendEnv.APP_URL,
+      'http://127.0.0.1',
+      'http://localhost',
+    ].filter(Boolean)));
+  }
+
+  // Live / Production server: prioritize explicit env / APP_URL / live domain
+  return Array.from(new Set([
+    process.env.LARAVEL_API_URL,
+    process.env.LARAVEL_URL,
+    backendEnv.APP_URL,
+    'https://api.fsadvisory.ae',
+    'http://127.0.0.1:8000',
+    'http://127.0.0.1',
+    'http://localhost',
+  ].filter(Boolean)));
+}
+
+const CANDIDATE_LARAVEL_URLS = resolveCandidateLaravelUrls();
 
 let activeLaravelBase = null;
 
 async function postToLaravel(apiPath, body) {
   const cleanPath = apiPath.startsWith('/') ? apiPath : '/' + apiPath;
-  const bases = activeLaravelBase 
+  const bases = activeLaravelBase
     ? [activeLaravelBase, ...CANDIDATE_LARAVEL_URLS.filter(b => b !== activeLaravelBase)]
     : CANDIDATE_LARAVEL_URLS;
 
@@ -52,7 +86,7 @@ async function postToLaravel(apiPath, body) {
         }
         return res;
       }
-    } catch (_) {}
+    } catch (_) { }
   }
   return null;
 }
@@ -64,22 +98,22 @@ app.use(express.json({ limit: '50mb' }));
 const CONTACTS_FILE = path.join(__dirname, 'contacts_map.json');
 const phoneToNameMap = {};
 if (fs.existsSync(CONTACTS_FILE)) {
-  try { Object.assign(phoneToNameMap, JSON.parse(fs.readFileSync(CONTACTS_FILE, 'utf-8'))); } catch (e) {}
+  try { Object.assign(phoneToNameMap, JSON.parse(fs.readFileSync(CONTACTS_FILE, 'utf-8'))); } catch (e) { }
 }
 function saveContacts() {
-  try { fs.writeFileSync(CONTACTS_FILE, JSON.stringify(phoneToNameMap, null, 2)); } catch (e) {}
+  try { fs.writeFileSync(CONTACTS_FILE, JSON.stringify(phoneToNameMap, null, 2)); } catch (e) { }
 }
 
 // ── State ───────────────────────────────────────────────────────────────────
-let client         = null;
+let client = null;
 let isInitializing = false;
 let isAuthenticating = false;
 let connectionStatus = 'disconnected';
-let currentQrImage   = null;
-let currentQrRaw     = null;
+let currentQrImage = null;
+let currentQrRaw = null;
 let currentQrTimestamp = null;
-let connectedUser    = null;
-let syncDone         = false;
+let connectedUser = null;
+let syncDone = false;
 
 async function resolveLid(jid) {
   if (!jid) return { phone: '', name: '' };
@@ -153,7 +187,7 @@ async function resolveLid(jid) {
                 const getters = window.require('WAWebContactGetters');
                 cName = (getters && getters.getName(contactObj)) || contactObj.name || contactObj.pushname || '';
               }
-            } catch (_) {}
+            } catch (_) { }
 
             return {
               pn: pnWid?._serialized || (typeof pnWid === 'string' ? pnWid : (pnWid?.user || '')),
@@ -198,7 +232,7 @@ async function triggerPageQrReload() {
       return true;
     }
     console.log('🔄 Reloading Puppeteer page for fresh QR code...');
-    await client.pupPage.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+    await client.pupPage.reload({ waitUntil: 'domcontentloaded' }).catch(() => { });
     return true;
   } catch (e) {
     console.warn('Could not reload QR:', e.message);
@@ -218,7 +252,7 @@ async function refreshQrSession() {
       console.log('🔄 Reloading Puppeteer page for fresh QR code...');
       await client.pupPage.reload({ waitUntil: 'domcontentloaded' });
       return;
-    } catch (_) {}
+    } catch (_) { }
   }
   initClient();
 }
@@ -226,18 +260,18 @@ async function refreshQrSession() {
 // ── Init ────────────────────────────────────────────────────────────────────
 async function initClient() {
   if (isInitializing) return;
-  isInitializing   = true;
+  isInitializing = true;
   isAuthenticating = false;
   connectionStatus = 'connecting';
-  currentQrImage   = null;
-  currentQrRaw     = null;
+  currentQrImage = null;
+  currentQrRaw = null;
   currentQrTimestamp = null;
-  connectedUser    = null;
-  syncDone         = false;
+  connectedUser = null;
+  syncDone = false;
 
   // Destroy any existing client
   if (client) {
-    try { await client.destroy(); } catch (_) {}
+    try { await client.destroy(); } catch (_) { }
     client = null;
     await sleep(2000);
   }
@@ -278,7 +312,7 @@ async function initClient() {
   client.on('qr', async (qr) => {
     connectionStatus = 'qr_ready';
     isAuthenticating = false;
-    currentQrRaw     = qr;
+    currentQrRaw = qr;
     currentQrTimestamp = Date.now();
     try {
       currentQrImage = await QRCode.toDataURL(qr, { errorCorrectionLevel: 'H', width: 320 });
@@ -290,7 +324,7 @@ async function initClient() {
         qr_image: currentQrImage,
         status: 'qr_ready',
         expires_in: 60,
-      }).catch(() => {});
+      }).catch(() => { });
     } catch (e) { console.error('QR error:', e.message); }
   });
 
@@ -299,13 +333,13 @@ async function initClient() {
     console.log('🔑 WhatsApp Authenticated! Phone scanned QR successfully. Finalizing handshake...');
     isAuthenticating = true;
     connectionStatus = 'connecting';
-    currentQrImage   = null;
-    currentQrRaw     = null;
+    currentQrImage = null;
+    currentQrRaw = null;
     postToLaravel('/api/whatsapp/sync-qr', {
       qr_code: null,
       qr_image: null,
       status: 'connecting',
-    }).catch(() => {});
+    }).catch(() => { });
   });
 
   // Loading Screen (Device linking & message decrypting)
@@ -317,13 +351,13 @@ async function initClient() {
 
   // Ready
   client.on('ready', async () => {
-    isInitializing   = false;
+    isInitializing = false;
     isAuthenticating = false;
     connectionStatus = 'connected';
-    currentQrImage   = null;
-    currentQrRaw     = null;
+    currentQrImage = null;
+    currentQrRaw = null;
 
-    const info  = client.info;
+    const info = client.info;
     const phone = `+${info?.wid?.user || ''}`;
     connectedUser = { phone, name: info?.pushname || 'Advisor' };
     console.log(`🎉 WhatsApp CONNECTED — ${phone}`);
@@ -341,7 +375,7 @@ async function initClient() {
         phone_number: phone,
         platform: 'whatsapp-web.js (Puppeteer)',
       });
-    } catch (_) {}
+    } catch (_) { }
 
     // Give WhatsApp Web a moment to fully settle before fetching chats
     await sleep(4000);
@@ -352,16 +386,16 @@ async function initClient() {
   client.on('disconnected', async (reason) => {
     console.log('⚠️  WhatsApp Disconnected / Logged Out from Mobile:', reason);
     connectionStatus = 'disconnected';
-    isInitializing   = false;
+    isInitializing = false;
     isAuthenticating = false;
-    connectedUser    = null;
-    currentQrImage   = null;
-    currentQrRaw     = null;
+    connectedUser = null;
+    currentQrImage = null;
+    currentQrRaw = null;
 
     // Wipe session folder so it cannot restore logged-out tokens
     try {
       fs.rmSync(path.join(__dirname, 'auth_sessions'), { recursive: true, force: true });
-    } catch (_) {}
+    } catch (_) { }
 
     // Notify Laravel to mark channel as disconnected
     try {
@@ -371,7 +405,7 @@ async function initClient() {
         qr_image: null,
       });
       await postToLaravel('/api/whatsapp/channels/active/disconnect', {});
-    } catch (_) {}
+    } catch (_) { }
 
     // Reinitialize to display fresh QR code for next scan
     await sleep(2000);
@@ -389,10 +423,10 @@ async function initClient() {
     currentQrRaw = null;
     try {
       fs.rmSync(path.join(__dirname, 'auth_sessions'), { recursive: true, force: true });
-    } catch (_) {}
+    } catch (_) { }
     try {
       await postToLaravel('/api/whatsapp/channels/active/disconnect', {});
-    } catch (_) {}
+    } catch (_) { }
     await sleep(2000);
     initClient();
   });
@@ -567,7 +601,7 @@ async function initClient() {
               mediaFilename = downloaded.filename || msg._data?.filename || (msg.body && msg.body.includes('.') ? msg.body : '');
               break;
             }
-          } catch (_) {}
+          } catch (_) { }
           await sleep(800);
         }
       }
@@ -585,7 +619,7 @@ async function initClient() {
         filename: mediaFilename,
         fromMe: true
       });
-    } catch (_) {}
+    } catch (_) { }
   });
 
   // Real-time WhatsApp Message Read Receipts / Delivery Acks
@@ -614,7 +648,7 @@ async function initClient() {
 
   client.initialize().catch(async (err) => {
     console.error('Init error:', err.message);
-    isInitializing   = false;
+    isInitializing = false;
     connectionStatus = 'disconnected';
     await sleep(8000);
     initClient();
@@ -634,23 +668,23 @@ async function postAckWebhook(data) {
       ack: data.ack,
       status: data.status,
     });
-  } catch (_) {}
+  } catch (_) { }
 }
 
 async function postWebhook(data) {
   try {
     await postToLaravel('/api/whatsapp/webhook', {
       channel_id: 'active',
-      id:         data.id,
+      id: data.id,
       remote_jid: data.remote_jid || data.phone,
-      from:       data.remote_jid || data.phone,
-      phone:      data.phone || '',
-      push_name:  data.name || '',
-      text:       data.text,
+      from: data.remote_jid || data.phone,
+      phone: data.phone || '',
+      push_name: data.name || '',
+      text: data.text,
       media_type: data.type === 'chat' ? 'text' : (data.type || 'text'),
       media_base64: data.media_base64 || null,
-      filename:   data.filename || '',
-      from_me:    data.fromMe,
+      filename: data.filename || '',
+      from_me: data.fromMe,
     });
   } catch (e) { console.error('Webhook POST error:', e.message); }
 }
@@ -690,7 +724,7 @@ async function syncHistoryToLaravel() {
               let contact = null;
               try {
                 contact = await c.getContact();
-              } catch (_) {}
+              } catch (_) { }
 
               // Strict name resolution priority:
               // 1. Phone Address Book Name (contact.name - e.g. "Babar Bhai 360i")
@@ -883,8 +917,8 @@ async function sendBatch(chats) {
     const res = await postToLaravel('/api/whatsapp/sync-phone-data', {
       channel_id: 'active',
       phone_number: connectedUser?.phone || null,
-      chats, 
-      contacts: [] 
+      chats,
+      contacts: []
     });
     if (res && res.ok) {
       console.log(`  ✔ Synced batch of ${chats.length} chats to Laravel`);
@@ -957,8 +991,8 @@ function transcodeToWhatsAppOpus(base64Data) {
     console.error('Audio transcode warning:', err.message);
     return base64Data;
   } finally {
-    try { if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn); } catch (_) {}
-    try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch (_) {}
+    try { if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn); } catch (_) { }
+    try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch (_) { }
   }
 }
 
@@ -996,7 +1030,7 @@ app.get('/api/qr', async (req, res) => {
   // If we don't have a fresh active QR code (< 25s old) or forced reload requested, trigger reload
   if (!isCurrentlyFresh && !isAuthenticating) {
     const prevTimestamp = currentQrTimestamp;
-    triggerPageQrReload().catch(() => {});
+    triggerPageQrReload().catch(() => { });
 
     // Wait up to 4s for a brand-new QR code to be emitted by WhatsApp Web
     const waitStart = Date.now();
@@ -1047,69 +1081,19 @@ app.post('/api/send', async (req, res) => {
       // 1. Voice Note (PTT)
       if (is_voice || media_type === 'audio') {
         base64Clean = transcodeToWhatsAppOpus(base64Clean);
-
-        const mediaPayload = {
-          mimetype: 'audio/ogg; codecs=opus',
-          data: base64Clean,
-          filename: 'voice_note.ogg'
-        };
+        const voiceMedia = new MessageMedia('audio/ogg; codecs=opus', base64Clean, 'voice_note.ogg');
 
         try {
-          const sendResult = await client.pupPage.evaluate(async (targetJid, targetPhone, mediaInfo, isVoice) => {
-            try {
-              const widFactory = window.require('WAWebWidFactory');
-              const collections = window.require('WAWebCollections');
-
-              let wid = null;
-              if (targetJid) {
-                wid = widFactory.createWid(targetJid);
-              } else if (targetPhone) {
-                const clean = targetPhone.replace(/[^0-9]/g, '');
-                wid = widFactory.createWid(`${clean}@c.us`);
-              }
-
-              if (!wid) throw new Error('Could not create WID for voice note');
-
-              let chat = collections.Chat.get(wid);
-              if (!chat) {
-                try {
-                  const findChat = window.require('WAWebFindChat');
-                  const found = await findChat.findChat(wid);
-                  chat = found?.chat || found;
-                } catch (_) {}
-              }
-
-              if (!chat) {
-                chat = collections.Chat.getModelsArray().find((c) => {
-                  const idStr = c.id?._serialized || '';
-                  return (targetJid && idStr === targetJid) || (targetPhone && idStr.includes(targetPhone.replace(/[^0-9]/g, '')));
-                });
-              }
-
-              if (!chat) throw new Error('Chat model not found');
-
-              const options = {
-                media: mediaInfo,
-                sendAudioAsVoice: isVoice,
-              };
-
-              const msg = await window.WWebJS.sendMessage(chat, '', options);
-              return {
-                success: true,
-                messageId: msg?.id?._serialized || msg?.id?.id || 'sent',
-              };
-            } catch (evalErr) {
-              return { success: false, error: evalErr.message || evalErr.name || String(evalErr) };
-            }
-          }, target, phone, mediaPayload, !!is_voice);
-
-          if (sendResult && sendResult.success) {
-            console.log(`🎤 Official Push-To-Talk Voice Note delivered to ${target}! ID: ${sendResult.messageId}`);
-            return res.json({ success: true, result: sendResult });
-          } else {
-            console.log('Voice send failed:', sendResult?.error);
-            return res.status(500).json({ error: sendResult?.error || 'Failed to send voice note' });
+          let sent = null;
+          try {
+            sent = await client.sendMessage(target, voiceMedia, { sendAudioAsVoice: !!is_voice });
+          } catch (pttErr) {
+            console.warn('PTT sendAudioAsVoice warning, retrying as standard audio:', pttErr.message);
+            sent = await client.sendMessage(target, voiceMedia, { sendAudioAsVoice: false });
           }
+          const msgId = sent?.id?._serialized || sent?.id?.id || 'sent';
+          console.log(`🎤 Official Push-To-Talk Voice Note delivered to ${target}! ID: ${msgId}`);
+          return res.json({ success: true, messageId: msgId, status: 'sent', ack: 1 });
         } catch (voiceOuterErr) {
           console.log('Voice outer error:', voiceOuterErr.message);
           return res.status(500).json({ error: voiceOuterErr.message });
@@ -1158,7 +1142,7 @@ app.get('/api/avatar/:phone', async (req, res) => {
     return res.status(503).json({ success: false });
   try {
     const jid = `${req.params.phone.replace(/[^0-9]/g, '')}@c.us`;
-    const url  = await client.getProfilePicUrl(jid);
+    const url = await client.getProfilePicUrl(jid);
     return url ? res.json({ success: true, url }) : res.status(404).json({ success: false });
   } catch (e) {
     return res.status(404).json({ success: false });
@@ -1178,7 +1162,7 @@ app.get('/api/media/:msgId', async (req, res) => {
       if (typeof client.getMessageById === 'function') {
         msg = await client.getMessageById(rawMsgId);
       }
-    } catch (_) {}
+    } catch (_) { }
 
     // Fallback: Check in browser Store directly
     if (!msg && client.pupPage) {
@@ -1197,7 +1181,7 @@ app.get('/api/media/:msgId', async (req, res) => {
                 };
               }
             }
-          } catch (_) {}
+          } catch (_) { }
           return null;
         }, rawMsgId);
 
@@ -1209,7 +1193,7 @@ app.get('/api/media/:msgId', async (req, res) => {
             media_type: found.mimetype?.startsWith('image/') ? 'image' : (found.mimetype?.includes('pdf') || found.mimetype?.includes('document') ? 'document' : 'text'),
           });
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (msg) {
@@ -1239,18 +1223,18 @@ app.get('/api/media/:msgId', async (req, res) => {
 app.all(['/api/logout', '/api/reset', '/api/unlink'], async (_, res) => {
   res.json({ success: true, message: 'Unlinking and generating fresh QR...' });
   console.log('🔄 Full reset triggered. Purging saved session & generating fresh QR code...');
-  try { if (client) await client.logout(); } catch (_) {}
-  try { if (client) await client.destroy(); } catch (_) {}
+  try { if (client) await client.logout(); } catch (_) { }
+  try { if (client) await client.destroy(); } catch (_) { }
   client = null;
   try {
     fs.rmSync(path.join(__dirname, 'auth_sessions'), { recursive: true, force: true });
-  } catch (_) {}
+  } catch (_) { }
   connectionStatus = 'connecting';
-  currentQrImage   = null;
-  currentQrRaw     = null;
+  currentQrImage = null;
+  currentQrRaw = null;
   currentQrTimestamp = null;
-  connectedUser    = null;
-  isInitializing   = false;
+  connectedUser = null;
+  isInitializing = false;
   await sleep(1500);
   initClient();
 });
@@ -1350,7 +1334,7 @@ setInterval(() => {
   if (connectionStatus === 'qr_ready') {
     // If QR code hasn't updated for over 35 seconds and we are not in the middle of scanning, reload it once
     if ((age === null || age > 35000) && !isAuthenticating) {
-      triggerPageQrReload().catch(() => {});
+      triggerPageQrReload().catch(() => { });
     }
 
     if (currentQrRaw && currentQrImage && age !== null && age <= 25000) {
@@ -1359,7 +1343,7 @@ setInterval(() => {
         qr_image: currentQrImage,
         status: 'qr_ready',
         expires_in: Math.max(1, Math.floor((25000 - age) / 1000)),
-      }).catch(() => {});
+      }).catch(() => { });
     }
   } else if (connectionStatus === 'connected' && connectedUser) {
     postToLaravel('/api/whatsapp/sync-qr', {
@@ -1368,7 +1352,7 @@ setInterval(() => {
       status: 'connected',
       phone_number: connectedUser.phone,
       connected_user: connectedUser,
-    }).catch(() => {});
+    }).catch(() => { });
   }
 }, 10000);
 
@@ -1379,4 +1363,4 @@ app.listen(PORT, '127.0.0.1', () => {
 });
 
 process.on('unhandledRejection', (r) => console.log('UnhandledRejection:', r?.message || r));
-process.on('uncaughtException',  (e) => console.log('UncaughtException:',  e?.message || e));
+process.on('uncaughtException', (e) => console.log('UncaughtException:', e?.message || e));

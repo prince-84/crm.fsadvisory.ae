@@ -278,6 +278,45 @@ class QueueController extends Controller
             'sales_in_progress' => $allItems->where('stage', 'sales_in_progress')->values(),
         ];
 
+        // History of Leads Qualified & Handed Over by this Tele Sales Agent
+        $qualifiedByMeQuery = Contact::whereNotNull('qualified_by')
+            ->where('qualified_by', '!=', '')
+            ->with(['activities' => fn($q) => $q->where('type', 'call')->latest(), 'opportunities'])
+            ->latest('qualified_at');
+
+        if ($owner && $owner !== 'all') {
+            $qualifiedByMeQuery->where('qualified_by', $owner);
+        }
+
+        $qualifiedContacts = $qualifiedByMeQuery->get();
+        $qualifiedHandedOver = $qualifiedContacts->map(function ($c) use ($now) {
+            $opp = $c->opportunities ? $c->opportunities->first() : null;
+            $pendingData = $c->pending_qualification_data ?: [];
+            return (object) [
+                'id' => $opp ? $opp->id : -$c->id,
+                'contact_id' => $c->id,
+                'has_opportunity' => (bool)$opp,
+                'contact' => $c,
+                'current_owner_name' => $c->assigned_to,
+                'opportunity_type' => $opp ? $opp->opportunity_type : ($pendingData['sub_type'] ?? 'buyer'),
+                'temperature' => $opp ? $opp->temperature : 'hot',
+                'stage' => $opp ? $opp->stage : ($c->qualification_status === 'pending_manager_approval' ? 'handover_pending' : 'qualified'),
+                'sla_status' => $c->sla_status ?: 'on_track',
+                'call_outcome' => 'Qualified',
+                'is_new' => false,
+                'contacted_today' => (bool)($c->qualified_at && Carbon::parse($c->qualified_at)->isToday()),
+                'next_action' => $c->next_action ?: 'Handed over to Sales Management',
+                'next_action_due_at' => $c->next_action_due_at ? Carbon::parse($c->next_action_due_at)->toIso8601String() : null,
+                'budget_min' => $opp ? $opp->budget_min : ($pendingData['budget_min'] ?? null),
+                'budget_max' => $opp ? $opp->budget_max : ($pendingData['budget_max'] ?? null),
+                'buyer_qualification' => null,
+                'buyerQualification' => null,
+                'created_at' => $c->created_at ? $c->created_at->toIso8601String() : $now->toIso8601String(),
+                'updated_at' => $c->updated_at ? $c->updated_at->toIso8601String() : $now->toIso8601String(),
+                'qualified_at' => $c->qualified_at ? Carbon::parse($c->qualified_at)->toIso8601String() : null,
+            ];
+        })->values();
+
         return response()->json([
             'channel' => 'regular',
             'all' => $allItems->values(),
@@ -289,6 +328,7 @@ class QueueController extends Controller
             'due_now' => $dueNow,
             'hot_leads' => $hotLeads,
             'upcoming' => $upcoming,
+            'qualified_handed_over' => $qualifiedHandedOver,
             'counts' => [
                 'all' => $allItems->count(),
                 'new_leads' => $newLeads->count(),
@@ -298,6 +338,7 @@ class QueueController extends Controller
                 'due_now' => $dueNow->count(),
                 'hot_leads' => $hotLeads->count(),
                 'upcoming' => $upcoming->count(),
+                'qualified_handed_over' => $qualifiedHandedOver->count(),
                 'unqualified' => $allItems->where('stage', 'unqualified')->count(),
                 'new' => $allItems->where('stage', 'new')->count(),
                 'qualification' => $allItems->where('stage', 'qualification')->count(),

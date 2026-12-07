@@ -783,12 +783,12 @@ export default function CreateLeadPage() {
               {/* Row 1: Opportunity Type, Temperature & Payment Method (3 Columns) */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-[#081428] font-semibold mb-1">Opportunity Type</label>
+                  <label className="block text-[#081428] font-semibold mb-1">Lead Type</label>
                   <SearchableSelect
                     options={opportunityTypeOptions}
                     value={opportunityType}
                     onChange={setOpportunityType}
-                    placeholder="Please Select Opportunity Type..."
+                    placeholder="Please Select Lead Type..."
                   />
                 </div>
 

@@ -485,8 +485,17 @@ export default function EditLeadPage({ params }: { params: Promise<{ id: string 
               const payMatch = desc.match(/Payment Method:\s*([^,|]+)/i);
               if (payMatch) fbPm = payMatch[1].trim();
 
-              const notesMatch = desc.match(/Notes:\s*([^|]+)/i);
+              const notesMatch = desc.match(/Notes:\s*([^|\]]+)/i);
               if (notesMatch) fbKeyReq = notesMatch[1].trim();
+
+              const leadTypeMatch = desc.match(/Lead Type:\s*([^|\]]+)/i);
+              if (leadTypeMatch) {
+                const lt = leadTypeMatch[1].toLowerCase();
+                if (lt.includes('seller')) fbOppType = 'seller';
+                else if (lt.includes('landlord')) fbOppType = 'landlord';
+                else if (lt.includes('tenant')) fbOppType = 'tenant';
+                else if (lt.includes('buyer')) fbOppType = 'buyer';
+              }
 
               const nextMatch = desc.match(/Next Action:\s*([^,|]+)/i);
               if (nextMatch) fbNextAction = nextMatch[1].trim();
@@ -495,12 +504,26 @@ export default function EditLeadPage({ params }: { params: Promise<{ id: string 
           }
         }
 
+        // Also check pending_qualification_data (from Tele Sales Qualify & Handover)
+        const pq = contactData.pending_qualification_data || {};
+        const pqSubType = String(pq.sub_type || '').toLowerCase();
+        const pqLeadType = String(pq.lead_type || '').toLowerCase();
+        const pqOppType = pqSubType || (pqLeadType.includes('seller') ? 'seller' : pqLeadType.includes('buyer') ? 'buyer' : '');
+
+        if (!fbComm && pq.locations) fbComm = String(pq.locations);
+        if (!fbPropType && pq.property_type) fbPropType = String(pq.property_type);
+        if (!fbBeds && pq.bedrooms) fbBeds = String(pq.bedrooms);
+        if (!fbMin && pq.budget_min) fbMin = String(pq.budget_min);
+        if (!fbMax && pq.budget_max) fbMax = String(pq.budget_max);
+        if (!fbPm && pq.payment_method) fbPm = String(pq.payment_method);
+        if (!fbKeyReq && pq.notes) fbKeyReq = String(pq.notes);
+
         if (opp) {
           setActiveOppId(opp.id);
         }
 
-        // Opportunity Type
-        const oppTypeVal = (opp?.opportunity_type || fbOppType || 'buyer').toLowerCase();
+        // Lead Type (leave empty if no existing value)
+        const oppTypeVal = (opp?.opportunity_type || pqOppType || fbOppType || '').toLowerCase();
         setOpportunityType(oppTypeVal);
 
         const loadedOppTypes = Array.isArray(oppTypesData) && oppTypesData.length > 0
@@ -515,8 +538,8 @@ export default function EditLeadPage({ params }: { params: Promise<{ id: string 
         }
         setOpportunityTypeOptions(loadedOppTypes);
 
-        // Temperature
-        const tempVal = (opp?.temperature || fbTemp || 'warm').toLowerCase();
+        // Temperature (leave empty if no existing value)
+        const tempVal = (opp?.temperature || fbTemp || '').toLowerCase();
         setTemperature(tempVal);
 
         // Target Developer
@@ -1112,14 +1135,14 @@ export default function EditLeadPage({ params }: { params: Promise<{ id: string 
             <div className="bg-white border border-[#E8E4DC] rounded-lg p-6 space-y-4 shadow-2xs">
               <div className="flex items-center gap-2 text-[#081428] font-bold text-sm border-b border-[#E8E4DC] pb-3">
                 <Briefcase className="w-4 h-4 text-[#C8A147]" />
-                <span>3. Opportunity Workspace & Investment Qualifications</span>
+                <span>3. Lead Requirements & Property Preferences</span>
               </div>
 
-              {/* Row 1: Opportunity Type, Temperature & Payment Plan (3 Columns) */}
+              {/* Row 1: Lead Type, Temperature & Payment Plan (3 Columns) */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                 <div>
                   <label className="block font-semibold text-[#081428] mb-1">
-                    Opportunity Type <span className="text-slate-400 font-normal">(Optional)</span>
+                    Lead Type <span className="text-slate-400 font-normal">(Optional)</span>
                   </label>
                   <SearchableSelect
                     options={opportunityTypeOptions}

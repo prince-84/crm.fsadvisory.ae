@@ -77,18 +77,149 @@ class WhatsAppController extends Controller
                 ]);
             }
         }
+    }
 
-        // Self-Healing: Disassociate Shafi Uddin's phone (+971505559646) from Faraz Shafi
-        WhatsAppChannel::where('agent_name', 'like', '%Faraz%')
-            ->where(function($q) {
-                $q->where('phone_number', 'like', '%5559646%')
-                  ->orWhere('phone_number', 'like', '%505559646%');
-            })
-            ->update([
-                'phone_number' => null,
+    protected function gw(int $timeout = 10): \Illuminate\Http\Client\PendingRequest
+    {
+        return \Illuminate\Support\Facades\Http::timeout($timeout)->withHeaders([
+            'X-Gateway-Secret' => (string) env('WHATSAPP_GATEWAY_SECRET', ''),
+            'Accept' => 'application/json',
+        ]);
+    }
+
+    protected function gatewaySecretOk(Request $request): bool
+    {
+        $expected = (string) env('WHATSAPP_GATEWAY_SECRET', '');
+        if ($expected === '') {
+            return false;
+        }
+        $provided = (string) ($request->header('X-Gateway-Secret') ?: $request->bearerToken() ?: '');
+        return $provided !== '' && hash_equals($expected, $provided);
+    }
+
+    protected function isSuperAdmin($user): bool
+    {
+        if (!$user) {
+            return false;
+        }
+        $role = strtolower((string) ($user->role ?? ''));
+        return in_array($role, ['super admin', 'agency owner', 'owner', 'ceo', 'admin'])
+            || in_array('*', $user->effective_permissions ?? []);
+    }
+
+    protected function ownChannelFor($user): ?WhatsAppChannel
+    {
+        if (!$user) {
+            return null;
+        }
+        $hasUserIdCol = \Illuminate\Support\Facades\Schema::hasColumn('whatsapp_channels', 'user_id');
+        $chan = $hasUserIdCol ? WhatsAppChannel::where('user_id', $user->id)->first() : null;
+        if (!$chan) {
+            $chan = WhatsAppChannel::where('agent_name', $user->name)
+                ->orWhere('session_name', $user->name)
+                ->first();
+        }
+        if (!$chan) {
+            $chan = WhatsAppChannel::create([
+                'user_id' => $hasUserIdCol ? $user->id : null,
+                'session_name' => $user->name,
+                'agent_name' => $user->name,
+                'agent_extension' => substr($user->phone ?? '', -4) ?: '1000',
+                'phone_number' => $user->phone ?: null,
                 'status' => 'disconnected',
-                'qr_code' => null,
+                'platform' => 'WhatsApp Multi-Device',
+                'battery_level' => 100,
             ]);
+        }
+        return $chan;
+    }
+
+    protected function sessionIdForChannel(WhatsAppChannel $channel): string
+    {
+        return $channel->user_id ? "agent-{$channel->user_id}" : "agent-ch-{$channel->id}";
+    }
+
+    protected function channelForSession(?string $sessionId): ?WhatsAppChannel
+    {
+        if (!$sessionId) {
+            return null;
+        }
+        if (preg_match('/^agent-ch-(\d+)$/', $sessionId, $m)) {
+            return WhatsAppChannel::find((int) $m[1]);
+        }
+        if (preg_match('/^agent-(\d+)$/', $sessionId, $m)) {
+            $userId = (int) $m[1];
+            $chan = WhatsAppChannel::where('user_id', $userId)->first();
+            if ($chan) {
+                return $chan;
+            }
+            $u = User::find($userId);
+            return $u ? $this->ownChannelFor($u) : null;
+        }
+        return null;
+    }
+
+    protected function resolveGatewayChannel(Request $request, $user = null): ?WhatsAppChannel
+    {
+        $user = $user ?: $request->user();
+        $reqChannelId = $request->input('channel_id') ?? $request->query('channel_id');
+
+        if ($this->isSuperAdmin($user)) {
+            if ($reqChannelId && $reqChannelId !== 'all' && is_numeric($reqChannelId)) {
+                $found = WhatsAppChannel::find((int) $reqChannelId);
+                if ($found) {
+                    return $found;
+                }
+            }
+            return $this->ownChannelFor($user) ?? WhatsAppChannel::orderBy('id', 'asc')->first();
+        }
+
+        return $this->ownChannelFor($user);
+    }
+
+    protected function canAccessChat($user, WhatsAppChat $chat): bool
+    {
+        if ($this->isSuperAdmin($user)) {
+            return true;
+        }
+        $own = $this->ownChannelFor($user);
+        return $own && (int) $chat->channel_id === (int) $own->id;
+    }
+
+    protected function ensureGatewayRunning(): bool
+    {
+        try {
+            $res = $this->gw(1)->get($this->gatewayUrl() . '/api/sessions');
+            if ($res->successful()) {
+                return true;
+            }
+        } catch (\Exception $e) {
+            // Gateway is down; attempt auto-start with 60s cache lock
+        }
+
+        if (!\Illuminate\Support\Facades\Cache::add('whatsapp_gateway_autostart_lock', true, 60)) {
+            return false;
+        }
+
+        $gatewayDir = realpath(base_path('../whatsapp-gateway'));
+        if (!$gatewayDir || !file_exists($gatewayDir . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR . 'index.js')) {
+            return false;
+        }
+
+        try {
+            if (strtoupper(substr(PHP_OS, 0, 3)) === 'WIN') {
+                $cmd = 'start /B "" /D "' . $gatewayDir . '" node src/index.js > NUL 2>&1';
+                @pclose(@popen($cmd, 'r'));
+            } else {
+                $cmd = 'cd ' . escapeshellarg($gatewayDir) . ' && nohup node src/index.js >/dev/null 2>&1 &';
+                @exec($cmd);
+            }
+            usleep(600000);
+            return true;
+        } catch (\Throwable $e) {
+            \Log::warning('Gateway auto-start failed: ' . $e->getMessage());
+            return false;
+        }
     }
 
     /**
@@ -97,99 +228,40 @@ class WhatsAppController extends Controller
     public function channels(Request $request)
     {
         $this->syncChannelsFromUsers();
+        $this->ensureGatewayRunning();
 
         $user = $request->user();
-        $isSuper = false;
-        if ($user) {
-            $role = strtolower($user->role ?? '');
-            $isSuper = in_array($role, ['super admin', 'agency owner', 'owner', 'ceo', 'admin']) 
-                || in_array('*', $user->effective_permissions ?? []);
-        }
-
-        $hasUserIdCol = \Illuminate\Support\Facades\Schema::hasColumn('whatsapp_channels', 'user_id');
+        $isSuper = $this->isSuperAdmin($user);
 
         if ($isSuper) {
-            // Super Admin can view all accounts/channels in the database
             $channels = WhatsAppChannel::withCount('chats')->orderBy('id', 'asc')->get();
-            $currentUserChannel = $channels->firstWhere('user_id', $user?->id) ?? $channels->first();
+            $currentUserChannel = $this->ownChannelFor($user) ?? $channels->first();
         } else {
-            // Individual user: ONLY return their own account/channel
-            $userChan = null;
-            if ($user) {
-                if ($hasUserIdCol) {
-                    $userChan = WhatsAppChannel::where('user_id', $user->id)->first();
-                }
-                if (!$userChan) {
-                    $userChan = WhatsAppChannel::where('agent_name', $user->name)
-                        ->orWhere('session_name', $user->name)
-                        ->first();
-                }
-            }
-
-            // Auto-create if not present
-            if (!$userChan && $user) {
-                $userChan = WhatsAppChannel::create([
-                    'user_id' => $hasUserIdCol ? $user->id : null,
-                    'session_name' => $user->name,
-                    'agent_name' => $user->name,
-                    'agent_extension' => substr($user->phone ?? '', -4) ?: '1000',
-                    'phone_number' => $user->phone ?: null,
-                    'status' => 'disconnected',
-                    'platform' => 'WhatsApp Multi-Device',
-                    'battery_level' => 100,
-                ]);
-            }
-
+            $userChan = $this->ownChannelFor($user);
             $channels = $userChan ? collect([$userChan->loadCount('chats')]) : collect([]);
             $currentUserChannel = $userChan;
         }
 
-        // Self-Healing: Clean Faraz Shafi from any stolen phone number (+971505559646)
-        $shafiChan = WhatsAppChannel::where('agent_name', 'like', '%Shafi%')
-            ->where('agent_name', 'not like', '%Faraz%')
-            ->first();
-
-        $farazChan = WhatsAppChannel::where('agent_name', 'like', '%Faraz%')->first();
-
-        if ($farazChan && (!empty($farazChan->phone_number) && str_contains($farazChan->phone_number, '5559646'))) {
-            $farazUser = User::find(1);
-            $farazPhone = ($farazUser && !str_contains($farazUser->phone ?? '', '5559646')) ? $farazUser->phone : null;
-            $farazChan->update([
-                'phone_number' => $farazPhone,
-                'status' => 'disconnected',
-                'qr_code' => null
-            ]);
-        }
-
-        // Live Gateway Status Reconciliation: Ensure database channel status matches real gateway state
+        // Reconcile per-session status from multi-session Baileys gateway
         try {
-            $gwRes = \Illuminate\Support\Facades\Http::timeout(2)->get($this->gatewayUrl() . '/api/status');
+            $gwRes = $this->gw(2)->get($this->gatewayUrl() . '/api/sessions');
             if ($gwRes->successful()) {
-                $gwData = $gwRes->json();
-                $gwStatus = $gwData['status'] ?? 'disconnected';
-                $gwPhone = $gwData['user']['phone'] ?? null;
-
-                if ($gwStatus === 'connected' && !empty($gwPhone)) {
-                    $clean = preg_replace('/[^0-9]/', '', $gwPhone);
-                    $last7 = substr($clean, -7);
-
-                    if ($last7 === '5559646' && $shafiChan) {
-                        $shafiChan->update([
-                            'phone_number' => '+971505559646',
-                            'status' => 'connected',
-                            'last_sync_at' => now(),
-                        ]);
-
-                        // Ensure any chats incorrectly stamped with Faraz Shafi are transferred to Shafi Uddin
-                        if ($farazChan) {
-                            $moved = WhatsAppChat::where('channel_id', $farazChan->id)->update(['channel_id' => $shafiChan->id]);
-                            if ($moved > 0) {
-                                \Log::info("Transferred {$moved} WhatsApp chats from Faraz Shafi to Shafi Uddin");
-                            }
+                $sessions = $gwRes->json('sessions') ?? [];
+                foreach ($channels as $ch) {
+                    $sessId = $this->sessionIdForChannel($ch);
+                    if (isset($sessions[$sessId])) {
+                        $sData = $sessions[$sessId];
+                        $sStatus = $sData['status'] ?? 'disconnected';
+                        $sPhone = $sData['user']['phone'] ?? null;
+                        if ($sStatus === 'connected') {
+                            $ch->update([
+                                'status' => 'connected',
+                                'phone_number' => $sPhone ?: $ch->phone_number,
+                                'last_sync_at' => now(),
+                            ]);
+                        } elseif ($sStatus === 'disconnected' && $ch->status === 'connected') {
+                            $ch->update(['status' => 'disconnected']);
                         }
-                    } elseif ($last7) {
-                        WhatsAppChannel::where('phone_number', 'like', "%{$last7}%")
-                            ->update(['status' => 'connected']);
                     }
                 }
             }
@@ -198,10 +270,10 @@ class WhatsAppController extends Controller
         // Reload fresh channels after reconciliation
         if ($isSuper) {
             $channels = WhatsAppChannel::withCount('chats')->orderBy('id', 'asc')->get();
-            $currentUserChannel = $channels->firstWhere('user_id', $user?->id) ?? $channels->first();
+            $currentUserChannel = $this->ownChannelFor($user) ?? $channels->first();
         } else {
-            if ($userChan) {
-                $freshUserChan = $userChan->fresh()->loadCount('chats');
+            if ($currentUserChannel) {
+                $freshUserChan = $currentUserChannel->fresh()->loadCount('chats');
                 $channels = collect([$freshUserChan]);
                 $currentUserChannel = $freshUserChan;
             }
@@ -228,66 +300,42 @@ class WhatsAppController extends Controller
      */
     public function generateQr(Request $request)
     {
-        $channelId = $request->input('channel_id');
         $user = $request->user();
-        $isSuper = false;
-        if ($user) {
-            $role = strtolower($user->role ?? '');
-            $isSuper = in_array($role, ['super admin', 'agency owner', 'owner', 'ceo', 'admin']) 
-                || in_array('*', $user->effective_permissions ?? []);
-        }
-
-        // Non-super-admin is locked to their personal channel
-        if (!$isSuper && $user) {
-            $hasUserIdCol = \Illuminate\Support\Facades\Schema::hasColumn('whatsapp_channels', 'user_id');
-            $chanQ = WhatsAppChannel::query();
-            if ($hasUserIdCol) {
-                $chanQ->where('user_id', $user->id);
-            }
-            $userChan = $chanQ->orWhere('agent_name', $user->name)
-                ->orWhere('session_name', $user->name)
-                ->first();
-            if ($userChan) {
-                $channelId = $userChan->id;
+        if (!$this->isSuperAdmin($user) && $request->filled('channel_id')) {
+            $own = $this->ownChannelFor($user);
+            if ($own && (string) $request->input('channel_id') !== (string) $own->id) {
+                return response()->json(['success' => false, 'message' => 'Forbidden: cannot generate QR for another agent channel'], 403);
             }
         }
 
-        $channel = WhatsAppChannel::find($channelId);
-
+        $channel = $this->resolveGatewayChannel($request, $user);
         if (!$channel) {
-            $hasUserIdCol = \Illuminate\Support\Facades\Schema::hasColumn('whatsapp_channels', 'user_id');
-            $channel = WhatsAppChannel::firstOrCreate(
-                ['session_name' => $request->input('session_name', $user ? $user->name : 'Shafi Uddin')],
-                [
-                    'user_id' => ($hasUserIdCol && $user) ? $user->id : null,
-                    'agent_name' => $request->input('agent_name', $user ? $user->name : 'Shafi Uddin'),
-                    'agent_extension' => $request->input('agent_extension', '1000'),
-                    'status' => 'qr_ready',
-                ]
-            );
+            return response()->json(['success' => false, 'message' => 'Channel not found'], 404);
         }
 
-        \Illuminate\Support\Facades\Cache::put('whatsapp_active_pairing_channel_id', $channel->id, now()->addMinutes(15));
+        $this->ensureGatewayRunning();
+        $sessionId = $this->sessionIdForChannel($channel);
 
-        // Only logout if client explicitly requested logout_first
         if ($request->boolean('logout_first', false)) {
             try {
-                \Illuminate\Support\Facades\Http::timeout(6)->post($this->gatewayUrl() . '/api/logout');
-                sleep(2);
+                $this->gw(6)->post($this->gatewayUrl() . '/api/logout', ['session' => $sessionId]);
+                sleep(1);
             } catch (\Exception $e) {}
         }
 
-        // Attempt to fetch real cryptographic pairing QR from WhatsApp Gateway
         $realQrCode = null;
         $realQrImage = null;
         $gatewayStatus = 'disconnected';
+        $connectedUser = null;
         $force = $request->boolean('force_refresh', false);
-        $gwEndpoint = $force ? '/api/qr?force=1' : '/api/qr';
+        $gwEndpoint = '/api/qr?session=' . urlencode($sessionId) . ($force ? '&force=1' : '');
+
         try {
-            $gwRes = \Illuminate\Support\Facades\Http::timeout(4)->get($this->gatewayUrl() . $gwEndpoint);
+            $gwRes = $this->gw(8)->get($this->gatewayUrl() . $gwEndpoint);
             if ($gwRes->successful()) {
                 $gwData = $gwRes->json();
                 $gatewayStatus = $gwData['status'] ?? 'disconnected';
+                $connectedUser = $gwData['user'] ?? null;
                 if (!empty($gwData['qr_code'])) {
                     $realQrCode = $gwData['qr_code'];
                 }
@@ -296,13 +344,12 @@ class WhatsAppController extends Controller
                 }
             }
 
-            // Also check status if QR wasn't returned
-            if (!$realQrCode && !$realQrImage) {
-                $stRes = \Illuminate\Support\Facades\Http::timeout(3)->get($this->gatewayUrl() . '/api/status');
+            if (!$realQrCode && !$realQrImage && $gatewayStatus !== 'connected') {
+                $stRes = $this->gw(3)->get($this->gatewayUrl() . '/api/status?session=' . urlencode($sessionId));
                 if ($stRes->successful()) {
                     $stData = $stRes->json();
                     $gatewayStatus = $stData['status'] ?? $gatewayStatus;
-                    $connectedUser = $stData['user'] ?? null;
+                    $connectedUser = $stData['user'] ?? $connectedUser;
                 }
             }
         } catch (\Exception $e) {
@@ -368,34 +415,21 @@ class WhatsAppController extends Controller
      */
     public function pairConfirm(Request $request, $id)
     {
-        $channel = null;
-        if ($id && $id !== 'active') {
-            $channel = WhatsAppChannel::find($id);
-        }
-        $phone = $request->input('phone_number');
-        if (!$channel && $phone) {
-            $clean = preg_replace('/[^0-9]/', '', $phone);
-            $last7 = substr($clean, -7);
-            if ($last7) {
-                $channel = WhatsAppChannel::where('phone_number', 'like', "%{$last7}%")->first();
-            }
-        }
-        if (!$channel) {
-            $user = $request->user();
-            if ($user) {
-                $channel = WhatsAppChannel::where('user_id', $user->id)
-                    ->orWhere('agent_name', $user->name)
-                    ->first();
-            }
-        }
-        if (!$channel) {
-            $channel = WhatsAppChannel::where('status', 'qr_ready')->first()
-                ?? WhatsAppChannel::orderBy('id', 'asc')->first();
-        }
+        $user = $request->user();
+        $channel = ($id && $id !== 'active') ? WhatsAppChannel::find($id) : $this->resolveGatewayChannel($request, $user);
 
         if (!$channel) {
             return response()->json(['success' => false, 'error' => 'No channel available to pair.'], 404);
         }
+
+        if (!$this->isSuperAdmin($user)) {
+            $own = $this->ownChannelFor($user);
+            if (!$own || (int) $channel->id !== (int) $own->id) {
+                return response()->json(['success' => false, 'message' => 'Forbidden: cannot pair another agent channel'], 403);
+            }
+        }
+
+        $phone = $request->input('phone_number');
 
         $phone = $phone ?? $channel->phone_number ?? ('+971 50 ' . rand(100, 999) . ' ' . rand(1000, 9999));
         $platform = $request->input('platform', 'WhatsApp Multi-Device');
@@ -422,17 +456,23 @@ class WhatsAppController extends Controller
      */
     public function disconnect(Request $request, $id)
     {
-        $channel = null;
-        if ($id && $id !== 'active') {
-            $channel = WhatsAppChannel::find($id);
-        }
-        if (!$channel) {
-            $channel = WhatsAppChannel::where('status', 'connected')->first();
+        $user = $request->user();
+        $channel = ($id && $id !== 'active') ? WhatsAppChannel::find($id) : $this->resolveGatewayChannel($request, $user);
+
+        if ($channel && !$this->isSuperAdmin($user)) {
+            $own = $this->ownChannelFor($user);
+            if (!$own || (int) $channel->id !== (int) $own->id) {
+                return response()->json(['success' => false, 'message' => 'Forbidden: cannot disconnect another agent channel'], 403);
+            }
         }
 
-        try {
-            \Illuminate\Support\Facades\Http::timeout(6)->post($this->gatewayUrl() . '/api/logout');
-        } catch (\Exception $e) {}
+        if ($channel) {
+            try {
+                $this->gw(6)->post($this->gatewayUrl() . '/api/logout', [
+                    'session' => $this->sessionIdForChannel($channel),
+                ]);
+            } catch (\Exception $e) {}
+        }
 
         if ($channel) {
             $channel->update([
@@ -458,25 +498,41 @@ class WhatsAppController extends Controller
     /**
      * Proxy WhatsApp Gateway status for secure HTTPS clients (Vercel)
      */
-    public function gatewayStatus()
+    public function gatewayStatus(Request $request)
     {
+        $user = $request->user();
+        if (!$this->isSuperAdmin($user) && $request->filled('channel_id')) {
+            $own = $this->ownChannelFor($user);
+            if ($own && (string) $request->input('channel_id') !== (string) $own->id) {
+                return response()->json(['success' => false, 'message' => 'Forbidden'], 403);
+            }
+        }
+
+        $this->ensureGatewayRunning();
+        $channel = $this->resolveGatewayChannel($request, $user);
+        if (!$channel) {
+            return response()->json(['status' => 'disconnected', 'user' => null, 'has_qr' => false], 200);
+        }
+        $sessionId = $this->sessionIdForChannel($channel);
+
         try {
-            $res = \Illuminate\Support\Facades\Http::timeout(2)->get($this->gatewayUrl() . '/api/status');
+            $res = $this->gw(3)->get($this->gatewayUrl() . '/api/status?session=' . urlencode($sessionId));
             if ($res->successful()) {
                 return response()->json($res->json(), 200);
             }
         } catch (\Exception $e) {}
 
-        $cached = \Illuminate\Support\Facades\Cache::get('whatsapp_gateway_state');
+        $cached = \Illuminate\Support\Facades\Cache::get("whatsapp_gateway_state_{$sessionId}");
         if ($cached && !empty($cached['status'])) {
             return response()->json([
+                'session_id' => $sessionId,
                 'status' => $cached['status'],
                 'user' => $cached['connected_user'] ?? null,
                 'has_qr' => !empty($cached['qr_image']) || !empty($cached['qr_code']),
             ], 200);
         }
 
-        return response()->json(['status' => 'disconnected', 'user' => null, 'has_qr' => false], 200);
+        return response()->json(['session_id' => $sessionId, 'status' => 'disconnected', 'user' => null, 'has_qr' => false], 200);
     }
 
     /**
@@ -484,25 +540,37 @@ class WhatsAppController extends Controller
      */
     public function gatewayQr(Request $request)
     {
+        $user = $request->user();
+        if (!$this->isSuperAdmin($user) && $request->filled('channel_id')) {
+            $own = $this->ownChannelFor($user);
+            if ($own && (string) $request->input('channel_id') !== (string) $own->id) {
+                return response()->json(['success' => false, 'message' => 'Forbidden'], 403);
+            }
+        }
+
+        $this->ensureGatewayRunning();
+        $channel = $this->resolveGatewayChannel($request, $user);
+        if (!$channel) {
+            return response()->json(['status' => 'disconnected', 'qr_image' => null, 'qr_code' => null, 'expires_in' => 0], 200);
+        }
+        $sessionId = $this->sessionIdForChannel($channel);
         $force = $request->boolean('force_refresh', false) || $request->input('force') == '1';
-        $gwEndpoint = $force ? '/api/qr?force=1' : '/api/qr';
+        $gwEndpoint = '/api/qr?session=' . urlencode($sessionId) . ($force ? '&force=1' : '');
+
         try {
-            $res = \Illuminate\Support\Facades\Http::timeout(5)->get($this->gatewayUrl() . $gwEndpoint);
+            $res = $this->gw(8)->get($this->gatewayUrl() . $gwEndpoint);
             if ($res->successful()) {
-                $data = $res->json();
-                if (!empty($data['qr_image']) || !empty($data['qr_code'])) {
-                    return response()->json($data, 200);
-                }
+                return response()->json($res->json(), 200);
             }
         } catch (\Exception $e) {}
 
-        // Fallback to state pushed by gateway daemon (strictly <= 25 seconds old)
-        $cached = \Illuminate\Support\Facades\Cache::get('whatsapp_gateway_state');
+        $cached = \Illuminate\Support\Facades\Cache::get("whatsapp_gateway_state_{$sessionId}");
         if ($cached && (!empty($cached['qr_image']) || !empty($cached['qr_code']))) {
             $age = now()->timestamp - ($cached['updated_at'] ?? 0);
             if ($age <= 25) {
                 $ttl = max(3, 25 - $age);
                 return response()->json([
+                    'session_id' => $sessionId,
                     'status' => $cached['status'] ?? 'qr_ready',
                     'qr_image' => $cached['qr_image'] ?? null,
                     'qr_code' => $cached['qr_code'] ?? null,
@@ -514,6 +582,7 @@ class WhatsAppController extends Controller
         }
 
         return response()->json([
+            'session_id' => $sessionId,
             'status' => 'disconnected',
             'qr_image' => null,
             'qr_code' => null,
@@ -526,14 +595,20 @@ class WhatsAppController extends Controller
      */
     public function syncQr(Request $request)
     {
+        if (!$this->gatewaySecretOk($request)) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+
+        $sessionId = $request->input('session_id');
         $status = $request->input('status', 'disconnected');
         $qrCode = $request->input('qr_code');
         $qrImage = $request->input('qr_image');
-        $expiresIn = (int) $request->input('expires_in', 60);
+        $expiresIn = (int) $request->input('expires_in', 20);
         $connectedUser = $request->input('connected_user');
         $phoneNumber = $request->input('phone_number');
 
         $state = [
+            'session_id' => $sessionId,
             'status' => $status,
             'qr_code' => $qrCode,
             'qr_image' => $qrImage,
@@ -543,54 +618,16 @@ class WhatsAppController extends Controller
             'expires_at' => now()->addSeconds($expiresIn)->timestamp,
         ];
 
-        \Illuminate\Support\Facades\Cache::put('whatsapp_gateway_state', $state, now()->addMinutes(5));
+        if ($sessionId) {
+            \Illuminate\Support\Facades\Cache::put("whatsapp_gateway_state_{$sessionId}", $state, now()->addMinutes(5));
+        }
 
-        if ($status === 'connected') {
-            $rawPhone = $phoneNumber ?: ($connectedUser['phone'] ?? null);
-            $cleanPhone = preg_replace('/[^0-9]/', '', $rawPhone ?? '');
-            $last7 = strlen($cleanPhone) >= 7 ? substr($cleanPhone, -7) : null;
+        $channel = $this->channelForSession($sessionId);
 
-            $channel = null;
-
-            // 1. If 5559646, it explicitly belongs to Shafi Uddin!
-            if ($last7 === '5559646' || ($cleanPhone && str_contains($cleanPhone, '505559646'))) {
-                $channel = WhatsAppChannel::where('agent_name', 'like', '%Shafi%')
-                    ->where('agent_name', 'not like', '%Faraz%')
-                    ->first();
-            }
-
-            // 2. Active pairing channel from QR cache
-            if (!$channel) {
-                $qrChannelId = \Illuminate\Support\Facades\Cache::get('whatsapp_active_pairing_channel_id');
-                if ($qrChannelId) {
-                    $channel = WhatsAppChannel::find($qrChannelId);
-                }
-            }
-
-            // 3. User match by phone
-            if (!$channel && $last7) {
-                $uMatch = User::where('phone', 'like', "%{$last7}%")->first();
-                if ($uMatch) {
-                    $channel = WhatsAppChannel::where('user_id', $uMatch->id)
-                        ->orWhere('agent_name', $uMatch->name)
-                        ->first();
-                }
-            }
-
-            // 4. Channel currently in qr_ready
-            if (!$channel) {
-                $channel = WhatsAppChannel::where('status', 'qr_ready')->first();
-            }
-
-            // 5. Fallback: match connected or Shafi
-            if (!$channel) {
-                $channel = WhatsAppChannel::where('agent_name', 'like', '%Shafi%')
-                    ->where('agent_name', 'not like', '%Faraz%')
-                    ->first()
-                    ?? WhatsAppChannel::where('status', 'connected')->first();
-            }
-
-            if ($channel) {
+        if ($channel) {
+            if ($status === 'connected') {
+                $rawPhone = $phoneNumber ?: ($connectedUser['phone'] ?? null);
+                $cleanPhone = preg_replace('/[^0-9]/', '', $rawPhone ?? '');
                 $formattedPhone = $cleanPhone ? ('+' . $cleanPhone) : $rawPhone;
                 $channel->update([
                     'status' => 'connected',
@@ -599,41 +636,19 @@ class WhatsAppController extends Controller
                     'connected_at' => now(),
                     'last_sync_at' => now(),
                 ]);
-            }
-
-            // Disassociate Faraz Shafi from any false 5559646 association
-            $farazChan = WhatsAppChannel::where('agent_name', 'like', '%Faraz%')->first();
-            if ($farazChan && (!empty($farazChan->phone_number) && str_contains($farazChan->phone_number, '5559646'))) {
-                $farazUser = User::find(1);
-                $farazPhone = ($farazUser && !str_contains($farazUser->phone ?? '', '5559646')) ? $farazUser->phone : null;
-                $farazChan->update([
-                    'phone_number' => $farazPhone,
+            } elseif ($status === 'disconnected') {
+                $channel->update([
                     'status' => 'disconnected',
-                    'qr_code' => null
+                    'qr_code' => null,
                 ]);
             }
-
-            // Reassign any chats under Faraz Shafi to Shafi Uddin
-            $shafiChan = WhatsAppChannel::where('agent_name', 'like', '%Shafi%')->where('agent_name', 'not like', '%Faraz%')->first();
-            if ($shafiChan && $farazChan) {
-                WhatsAppChat::where('channel_id', $farazChan->id)->update(['channel_id' => $shafiChan->id]);
-            }
-        } elseif ($status === 'qr_ready' && $qrCode) {
-            WhatsAppChannel::where('status', '!=', 'connected')->update([
-                'qr_code' => $qrCode,
-                'status' => 'qr_ready',
-            ]);
-        } elseif ($status === 'disconnected') {
-            WhatsAppChannel::where('status', 'qr_ready')->update([
-                'qr_code' => null,
-                'status' => 'disconnected',
-            ]);
         }
 
         return response()->json([
             'success' => true,
             'message' => 'WhatsApp gateway QR state synced successfully',
             'status' => $status,
+            'session_id' => $sessionId,
             'has_qr' => !empty($qrCode) || !empty($qrImage),
         ]);
     }
@@ -641,10 +656,16 @@ class WhatsAppController extends Controller
     /**
      * Proxy WhatsApp Gateway chat sync trigger
      */
-    public function gatewaySync()
+    public function gatewaySync(Request $request)
     {
+        $channel = $this->resolveGatewayChannel($request, $request->user());
+        if (!$channel) {
+            return response()->json(['success' => false, 'error' => 'Channel not found'], 404);
+        }
+        $sessionId = $this->sessionIdForChannel($channel);
+
         try {
-            $res = \Illuminate\Support\Facades\Http::timeout(15)->post($this->gatewayUrl() . '/api/sync');
+            $res = $this->gw(15)->post($this->gatewayUrl() . '/api/sync', ['session' => $sessionId]);
             return response()->json($res->json(), $res->status());
         } catch (\Exception $e) {
             return response()->json(['success' => false, 'error' => $e->getMessage()], 200);
@@ -652,20 +673,26 @@ class WhatsAppController extends Controller
     }
 
     /**
-     * Proxy WhatsApp Gateway logout (clears session and triggers fresh QR generation)
+     * Proxy WhatsApp Gateway logout (clears only the target channel's session)
      */
-    public function gatewayLogout()
+    public function gatewayLogout(Request $request)
     {
+        $channel = $this->resolveGatewayChannel($request, $request->user());
+        if (!$channel) {
+            return response()->json(['success' => false, 'error' => 'Channel not found'], 404);
+        }
+        $sessionId = $this->sessionIdForChannel($channel);
+
         try {
-            $res = \Illuminate\Support\Facades\Http::timeout(10)->post($this->gatewayUrl() . '/api/logout');
-            WhatsAppChannel::query()->update([
+            $res = $this->gw(10)->post($this->gatewayUrl() . '/api/logout', ['session' => $sessionId]);
+            $channel->update([
                 'status' => 'disconnected',
                 'qr_code' => null,
                 'connected_at' => null,
             ]);
             return response()->json($res->json() ?? ['success' => true, 'message' => 'Logged out'], 200);
         } catch (\Exception $e) {
-            WhatsAppChannel::query()->update([
+            $channel->update([
                 'status' => 'disconnected',
                 'qr_code' => null,
                 'connected_at' => null,
@@ -680,7 +707,7 @@ class WhatsAppController extends Controller
     public function gatewayRestart()
     {
         try {
-            $res = \Illuminate\Support\Facades\Http::timeout(10)->post($this->gatewayUrl() . '/api/restart');
+            $res = $this->gw(10)->post($this->gatewayUrl() . '/api/restart');
             return response()->json($res->json() ?? ['success' => true, 'message' => 'Restarted'], 200);
         } catch (\Exception $e) {
             return response()->json(['success' => false, 'error' => $e->getMessage()], 200);
@@ -692,75 +719,31 @@ class WhatsAppController extends Controller
      */
     public function syncPhoneData(Request $request)
     {
-        $channelId = $request->input('channel_id');
-        $channel = null;
-        if ($channelId && $channelId !== 'active') {
-            $channel = WhatsAppChannel::find($channelId);
-        }
-        $phoneParam = $request->input('phone_number');
-        if (!$channel && !empty($phoneParam)) {
-            $clean = preg_replace('/[^0-9]/', '', $phoneParam);
-            $last7 = substr($clean, -7);
-            if ($last7 === '5559646' || ($clean && str_contains($clean, '505559646'))) {
-                $channel = WhatsAppChannel::where('agent_name', 'like', '%Shafi%')
-                    ->where('agent_name', 'not like', '%Faraz%')
-                    ->first();
-            }
-            if (!$channel && $last7) {
-                $uMatch = User::where('phone', 'like', "%{$last7}%")->first();
-                if ($uMatch) {
-                    $channel = WhatsAppChannel::where('user_id', $uMatch->id)
-                        ->orWhere('agent_name', $uMatch->name)
-                        ->first();
-                }
-            }
-            if (!$channel && $last7) {
-                $channel = WhatsAppChannel::where('phone_number', 'like', "%{$last7}%")
-                    ->where('agent_name', 'not like', '%Faraz%')
-                    ->first();
-            }
+        if (!$this->gatewaySecretOk($request)) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
 
+        $sessionId = $request->input('session_id');
+        $channel = $this->channelForSession($sessionId);
+        if (!$channel && is_numeric($request->input('channel_id'))) {
+            $channel = WhatsAppChannel::find((int) $request->input('channel_id'));
+        }
         if (!$channel) {
-            $qrChannelId = \Illuminate\Support\Facades\Cache::get('whatsapp_active_pairing_channel_id');
-            if ($qrChannelId) {
-                $channel = WhatsAppChannel::find($qrChannelId);
-            }
+            return response()->json(['success' => false, 'message' => 'Channel could not be resolved for session'], 422);
         }
 
-        if (!$channel) {
-            $channel = WhatsAppChannel::where('agent_name', 'like', '%Shafi%')
-                ->where('agent_name', 'not like', '%Faraz%')
-                ->first()
-                ?? WhatsAppChannel::where('status', 'connected')->first()
-                ?? WhatsAppChannel::orderBy('id', 'asc')->first();
-        }
-
-        if ($channel) {
-            $channelId = $channel->id;
-            $channel->update([
-                'status' => 'connected',
-                'phone_number' => $phoneParam ?: $channel->phone_number,
-                'last_sync_at' => now(),
-            ]);
-        } else {
-            $channelId = 17;
-        }
+        $phoneParam = $request->input('phone_number') ?: $request->input('phone');
+        $channelId = $channel->id;
+        $channel->update([
+            'status' => 'connected',
+            'phone_number' => $phoneParam ?: $channel->phone_number,
+            'last_sync_at' => now(),
+        ]);
 
         $chats = $request->input('chats', []);
         $contacts = $request->input('contacts', []);
-
-        // Load persistent LID→Phone map from gateway if present
-        $contactsMapPath = 'D:\\FSadvisory-crm\\whatsapp-gateway\\contacts_map.json';
         $lidPhoneMap = [];
         $lidNameMap = [];
-        if (file_exists($contactsMapPath)) {
-            try {
-                $mapData = json_decode(file_get_contents($contactsMapPath), true);
-                $lidPhoneMap = $mapData['phoneMap'] ?? [];
-                $lidNameMap = $mapData['nameMap'] ?? [];
-            } catch (\Exception $e) {}
-        }
 
         // Build name map from the contacts in this batch
         $contactNames = [];
@@ -845,9 +828,23 @@ class WhatsAppController extends Controller
             }
 
             $lastMsg = $chatData['last_message'] ?? ($chatData['conversation'] ?? 'Active chat');
-            $timestamp = isset($chatData['timestamp']) && $chatData['timestamp'] > 0
-                ? Carbon::createFromTimestamp($chatData['timestamp'])
-                : now();
+            $rawChatTs = $chatData['timestamp'] ?? ($chatData['last_message_at'] ?? null);
+            $timestamp = now();
+            if (!empty($rawChatTs)) {
+                try {
+                    if (is_numeric($rawChatTs) && (float) $rawChatTs > 946684800) {
+                        $sec = (float) $rawChatTs > 1000000000000 ? (int) ((float) $rawChatTs / 1000) : (int) $rawChatTs;
+                        $timestamp = Carbon::createFromTimestamp($sec);
+                    } elseif (is_string($rawChatTs) && !is_numeric($rawChatTs)) {
+                        $parsed = Carbon::parse($rawChatTs);
+                        if ($parsed->year >= 2000) {
+                            $timestamp = $parsed;
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    $timestamp = now();
+                }
+            }
 
             $chat = WhatsAppChat::where('remote_jid', $rawJid)->first();
             if (!$chat && !$isGroup && $resolvedPhone) {
@@ -923,9 +920,23 @@ class WhatsAppController extends Controller
 
                     if (empty($mText) && empty($mMediaUrl)) continue;
 
-                    $mTs = isset($m['timestamp']) && $m['timestamp'] > 0
-                        ? Carbon::createFromTimestamp($m['timestamp'])
-                        : $timestamp;
+                    $mTs = $timestamp;
+                    if (!empty($m['timestamp'])) {
+                        try {
+                            $rawMTs = $m['timestamp'];
+                            if (is_numeric($rawMTs) && (float) $rawMTs > 946684800) {
+                                $sec = (float) $rawMTs > 1000000000000 ? (int) ((float) $rawMTs / 1000) : (int) $rawMTs;
+                                $mTs = Carbon::createFromTimestamp($sec);
+                            } elseif (is_string($rawMTs) && !is_numeric($rawMTs)) {
+                                $parsed = Carbon::parse($rawMTs);
+                                if ($parsed->year >= 2000) {
+                                    $mTs = $parsed;
+                                }
+                            }
+                        } catch (\Throwable $e) {
+                            $mTs = $timestamp;
+                        }
+                    }
 
                     WhatsAppMessage::updateOrCreate(
                         ['message_id' => $mId],
@@ -1008,82 +1019,23 @@ class WhatsAppController extends Controller
         ]);
 
         $user = $request->user();
-        $isSuper = false;
-        if ($user) {
-            $role = strtolower($user->role ?? '');
-            $isSuper = in_array($role, ['super admin', 'agency owner', 'owner', 'ceo', 'admin']) 
-                || in_array('*', $user->effective_permissions ?? []);
-        }
+        $isSuper = $this->isSuperAdmin($user);
 
         if ($isSuper) {
             if ($request->has('channel_id') && $request->channel_id !== 'all') {
-                $reqChanId = $request->channel_id;
-
-                // Auto-healing: If Shafi Uddin's channel is selected, ensure any chats on Faraz Shafi are transferred to Shafi Uddin
-                $shafiChan = WhatsAppChannel::where('agent_name', 'like', '%Shafi%')
-                    ->where('agent_name', 'not like', '%Faraz%')
-                    ->first();
-                $farazChan = WhatsAppChannel::where('agent_name', 'like', '%Faraz%')->first();
-
-                if ($shafiChan && (string)$reqChanId === (string)$shafiChan->id) {
-                    if ($farazChan) {
-                        WhatsAppChat::where('channel_id', $farazChan->id)->update(['channel_id' => $shafiChan->id]);
-                    }
-                    if (WhatsAppChat::where('channel_id', $shafiChan->id)->count() === 0) {
-                        WhatsAppChat::where('channel_id', '!=', $shafiChan->id)->update(['channel_id' => $shafiChan->id]);
-                    }
-                }
-
-                $query->where('channel_id', $reqChanId);
+                $query->where('channel_id', $request->channel_id);
             }
         } else {
-            // Individual user (Property Consultant / Advisor / Telesales):
-            $userChan = null;
-            $hasUserIdCol = \Illuminate\Support\Facades\Schema::hasColumn('whatsapp_channels', 'user_id');
-            if ($hasUserIdCol && $user) {
-                $userChan = WhatsAppChannel::where('user_id', $user->id)->first();
-            }
-            if (!$userChan && $user) {
-                $userChan = WhatsAppChannel::where('agent_name', $user->name)
-                    ->orWhere('session_name', $user->name)
-                    ->first();
-            }
-
-            if ($userChan && stripos($userChan->agent_name, 'Shafi') !== false && stripos($userChan->agent_name, 'Faraz') === false) {
-                $farazChan = WhatsAppChannel::where('agent_name', 'like', '%Faraz%')->first();
-                if ($farazChan) {
-                    WhatsAppChat::where('channel_id', $farazChan->id)->update(['channel_id' => $userChan->id]);
-                }
-                if (WhatsAppChat::where('channel_id', $userChan->id)->count() === 0) {
-                    WhatsAppChat::where('channel_id', '!=', $userChan->id)->update(['channel_id' => $userChan->id]);
+            $userChan = $this->ownChannelFor($user);
+            if ($request->has('channel_id') && $request->channel_id !== 'all') {
+                if (!$userChan || (string) $request->channel_id !== (string) $userChan->id) {
+                    return response()->json(['success' => false, 'message' => 'Forbidden: cannot access another agent channel'], 403);
                 }
             }
-
-            // Check if there are chats explicitly assigned to this advisor's channel
-            $userHasChats = $userChan ? WhatsAppChat::where('channel_id', $userChan->id)->exists() : false;
-
-            if ($userHasChats) {
-                $query->where(function ($q) use ($userChan, $user) {
-                    $q->where('channel_id', $userChan->id);
-                    if ($user) {
-                        $q->orWhereHas('contact', function ($cq) use ($user) {
-                            $cq->where('assigned_to', $user->name);
-                        });
-                    }
-                });
+            if ($userChan) {
+                $query->where('channel_id', $userChan->id);
             } else {
-                // Shared agency gateway: If advisor's channel has no separate chats,
-                // do NOT leave them with an empty inbox (0 chats). Display the agency's connected WhatsApp chats!
-                $connectedChannelIds = WhatsAppChannel::where('status', 'connected')->pluck('id')->toArray();
-                if (!empty($connectedChannelIds)) {
-                    $query->whereIn('channel_id', $connectedChannelIds);
-                } else {
-                    // Fallback: If status hasn't synced in DB yet, show the latest synced chats so advisors can respond immediately
-                    $latestChanWithChats = WhatsAppChat::distinct('channel_id')->pluck('channel_id')->toArray();
-                    if (!empty($latestChanWithChats)) {
-                        $query->whereIn('channel_id', $latestChanWithChats);
-                    }
-                }
+                $query->whereRaw('1 = 0');
             }
         }
 
@@ -1275,6 +1227,9 @@ class WhatsAppController extends Controller
     public function getChatMessages(Request $request, $id)
     {
         $chat = WhatsAppChat::with(['channel', 'contact.opportunity'])->findOrFail($id);
+        if (!$this->canAccessChat($request->user(), $chat)) {
+            return response()->json(['success' => false, 'message' => 'Forbidden: cannot access another agent chat'], 403);
+        }
 
         if (empty($chat->avatar_url)) {
             $chat->update(['avatar_url' => 'none']);
@@ -1344,6 +1299,9 @@ class WhatsAppController extends Controller
             ]);
 
             $chat = WhatsAppChat::with('channel', 'contact')->findOrFail($id);
+            if (!$this->canAccessChat($request->user(), $chat)) {
+                return response()->json(['success' => false, 'message' => 'Forbidden: cannot send message on another agent chat'], 403);
+            }
             $channel = $chat->channel;
 
             $mediaBase64 = $request->input('media_base64') ?: ($request->input('media_type') === 'audio' ? $request->input('media_url') : null);
@@ -1405,7 +1363,9 @@ class WhatsAppController extends Controller
 
             // Transmit out over real WhatsApp Gateway
             try {
-                $gwRes = \Illuminate\Support\Facades\Http::timeout(15)->post($this->gatewayUrl() . '/api/send', [
+                $sessionId = $channel ? $this->sessionIdForChannel($channel) : null;
+                $gwRes = $this->gw(15)->post($this->gatewayUrl() . '/api/send', [
+                    'session' => $sessionId,
                     'phone' => $chat->phone,
                     'jid' => $chat->remote_jid,
                     'text' => $caption ?: '',
@@ -1464,6 +1424,9 @@ class WhatsAppController extends Controller
     public function updateContactInfo(Request $request, $id)
     {
         $chat = WhatsAppChat::findOrFail($id);
+        if (!$this->canAccessChat($request->user(), $chat)) {
+            return response()->json(['success' => false, 'message' => 'Forbidden: cannot update another agent chat'], 403);
+        }
 
         $updates = [];
         if ($request->has('contact_name') && !empty($request->contact_name)) {
@@ -1492,6 +1455,10 @@ class WhatsAppController extends Controller
      */
     public function simulateIncoming(Request $request, $id)
     {
+        if (!$this->isSuperAdmin($request->user())) {
+            return response()->json(['success' => false, 'message' => 'Forbidden: Super Admin only'], 403);
+        }
+
         $chat = WhatsAppChat::with('contact')->findOrFail($id);
 
         $sampleReplies = [
@@ -1545,6 +1512,10 @@ class WhatsAppController extends Controller
      */
     public function webhook(Request $request)
     {
+        if (!$this->gatewaySecretOk($request)) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+
         $payload = $request->all();
         \Log::info('WhatsApp Webhook Received:', $payload);
 
@@ -1565,20 +1536,16 @@ class WhatsAppController extends Controller
         $remotePhone = $payload['phone'] ?? null;
         $messageText = $payload['text'] ?? $payload['body'] ?? $payload['message'] ?? '';
         $pushName = $payload['push_name'] ?? null;
+        $sessionId = $payload['session_id'] ?? null;
         $channelId = $payload['channel_id'] ?? null;
-        $resolvedChannel = null;
-        if ($channelId && is_numeric($channelId)) {
+        $resolvedChannel = $this->channelForSession($sessionId);
+        if (!$resolvedChannel && $channelId && is_numeric($channelId)) {
             $resolvedChannel = WhatsAppChannel::find($channelId);
         }
         if (!$resolvedChannel) {
-            $resolvedChannel = WhatsAppChannel::where('agent_name', 'like', '%Shafi%')
-                ->where('agent_name', 'not like', '%Faraz%')
-                ->where('status', 'connected')
-                ->first()
-                ?? WhatsAppChannel::where('status', 'connected')->first()
-                ?? WhatsAppChannel::orderBy('id', 'desc')->first();
+            return response()->json(['success' => false, 'message' => 'Channel could not be resolved for session'], 422);
         }
-        $channelId = $resolvedChannel ? $resolvedChannel->id : 1;
+        $channelId = $resolvedChannel->id;
 
         $rawMediaType = $payload['media_type'] ?? ($payload['type'] ?? 'text');
         $mediaType = in_array($rawMediaType, ['image', 'document', 'audio', 'video', 'location']) ? $rawMediaType : ($rawMediaType === 'ptt' ? 'audio' : 'text');
@@ -1921,14 +1888,22 @@ class WhatsAppController extends Controller
 
         $chat = null;
 
+        $user = $request->user();
+        $isSuper = $this->isSuperAdmin($user);
+        $ownChannel = $isSuper ? null : $this->ownChannelFor($user);
+
         // 1. Try finding by contact_id
         if ($contact) {
-            $chat = WhatsAppChat::where('contact_id', $contact->id)->latest('last_message_at')->first();
+            $q = WhatsAppChat::where('contact_id', $contact->id);
+            if (!$isSuper && $ownChannel) {
+                $q->where('channel_id', $ownChannel->id);
+            }
+            $chat = $q->latest('last_message_at')->first();
         }
 
         // 2. Try finding by matching phone numbers (minimum 7 valid digits)
         if (!$chat && !empty($phones)) {
-            $chat = WhatsAppChat::where(function ($q) use ($phones) {
+            $q = WhatsAppChat::where(function ($q) use ($phones) {
                 foreach ($phones as $p) {
                     $cleanP = preg_replace('/[^0-9]/', '', $p);
                     if (strlen($cleanP) >= 7) {
@@ -1937,7 +1912,11 @@ class WhatsAppController extends Controller
                           ->orWhere('remote_jid', 'like', "%{$last7}%");
                     }
                 }
-            })->latest('last_message_at')->first();
+            });
+            if (!$isSuper && $ownChannel) {
+                $q->where('channel_id', $ownChannel->id);
+            }
+            $chat = $q->latest('last_message_at')->first();
         }
 
         if (!$chat) {
@@ -2163,7 +2142,8 @@ class WhatsAppController extends Controller
         if (!$found && !empty($msg->message_id)) {
             try {
                 $gwUrl = $this->gatewayUrl();
-                $gwRes = \Illuminate\Support\Facades\Http::timeout(15)->get($gwUrl . '/api/media/' . urlencode($msg->message_id));
+                $sessionId = ($msg->chat && $msg->chat->channel) ? $this->sessionIdForChannel($msg->chat->channel) : '';
+                $gwRes = $this->gw(15)->get($gwUrl . '/api/media/' . urlencode($msg->message_id) . ($sessionId ? '?session=' . urlencode($sessionId) : ''));
                 if ($gwRes->successful()) {
                     $gwData = $gwRes->json();
                     if (!empty($gwData['media_base64'])) {
@@ -2228,9 +2208,12 @@ class WhatsAppController extends Controller
     /**
      * Cache/fetch media for a specific message on-demand and return json response
      */
-    public function fetchMessageMedia($id)
+    public function fetchMessageMedia(Request $request, $id)
     {
-        $msg = WhatsAppMessage::findOrFail($id);
+        $msg = WhatsAppMessage::with('chat.channel')->findOrFail($id);
+        if ($msg->chat && !$this->canAccessChat($request->user(), $msg->chat)) {
+            return response()->json(['success' => false, 'message' => 'Forbidden'], 403);
+        }
 
         if (!empty($msg->media_url) && !str_starts_with($msg->media_url, '/whatsapp/messages/')) {
             $fname = basename(explode('?', $msg->media_url)[0]);
@@ -2247,7 +2230,8 @@ class WhatsAppController extends Controller
         if (!empty($msg->message_id)) {
             try {
                 $gwUrl = $this->gatewayUrl();
-                $gwRes = \Illuminate\Support\Facades\Http::timeout(15)->get($gwUrl . '/api/media/' . urlencode($msg->message_id));
+                $sessionId = ($msg->chat && $msg->chat->channel) ? $this->sessionIdForChannel($msg->chat->channel) : '';
+                $gwRes = $this->gw(15)->get($gwUrl . '/api/media/' . urlencode($msg->message_id) . ($sessionId ? '?session=' . urlencode($sessionId) : ''));
                 if ($gwRes->successful()) {
                     $gwData = $gwRes->json();
                     if (!empty($gwData['media_base64'])) {

@@ -61,6 +61,8 @@ interface ContactDrawerProps {
   onEditLead?: (contact: any) => void;
   onQuickCall?: (contact: any) => void;
   onContactUpdated?: (updatedContact: any) => void;
+  onQualify?: (contact: any) => void;
+  onConfirmHandover?: (contact: any) => void;
   allowOpportunityCreation?: boolean;
   allowReassign?: boolean;
 }
@@ -73,6 +75,8 @@ export default function ContactDrawer({
   onEditLead,
   onQuickCall,
   onContactUpdated,
+  onQualify,
+  onConfirmHandover,
   allowOpportunityCreation = true,
   allowReassign = true
 }: ContactDrawerProps) {
@@ -961,6 +965,17 @@ export default function ContactDrawer({
                       <span>{reassigning ? '...' : 'Claim to Me'}</span>
                     </button>
                   )}
+                  {onQualify && (
+                    <button
+                      type="button"
+                      onClick={() => onQualify(currentContact)}
+                      className="px-2 py-0.5 text-[9px] font-extrabold uppercase bg-amber-50 hover:bg-[#C8A147] text-[#C8A147] hover:text-[#081428] border border-[#C8A147]/60 rounded transition-all cursor-pointer flex items-center gap-1 shrink-0 shadow-2xs"
+                      title="Qualify Lead & Handover to Sales Manager"
+                    >
+                      <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                      <span>⭐ Qualify</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -969,6 +984,61 @@ export default function ContactDrawer({
           {/* Drawer Body Scroll */}
           <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-white text-xs">
             
+            {/* Qualified by Tele Sales Announcement Banner */}
+            {(currentContact.qualified_by || currentContact.latest_call_outcome === 'Qualified' || activeOpp?.call_outcome === 'Qualified') && (
+              <div className="p-3 bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-300 rounded-lg flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-full bg-amber-100 border border-amber-300 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-4 h-4 text-[#C8A147]" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-black tracking-wide text-amber-950 uppercase flex items-center gap-1.5 flex-wrap">
+                      <span>⭐ Qualified by Tele Sales</span>
+                      {(currentContact.qualified_by || activeOpp?.originating_agent_name) && (
+                        <span className="text-[10px] font-bold text-amber-800 bg-amber-200/70 px-1.5 py-0.5 rounded">
+                          {currentContact.qualified_by || activeOpp?.originating_agent_name}
+                        </span>
+                      )}
+                      {currentContact.qualification_status === 'pending_manager_approval' && (
+                        <span className="text-[9px] font-extrabold bg-amber-500 text-white px-2 py-0.5 rounded-full uppercase animate-pulse">
+                          Awaiting Your Approval
+                        </span>
+                      )}
+                      {currentContact.qualification_status === 'approved' && (
+                        <span className="text-[9px] font-extrabold bg-emerald-600 text-white px-2 py-0.5 rounded-full uppercase">
+                          ✓ Deal Confirmed
+                        </span>
+                      )}
+                      {currentContact.qualification_status === 'rejected' && (
+                        <span className="text-[9px] font-extrabold bg-red-600 text-white px-2 py-0.5 rounded-full uppercase">
+                          Returned
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-amber-800 mt-0.5">
+                      {currentContact.qualification_status === 'pending_manager_approval'
+                        ? 'Tele Sales has qualified this lead and handed it over to you. Review details & confirm opportunity creation.'
+                        : currentContact.qualification_status === 'rejected'
+                        ? `Handover returned: ${currentContact.rejection_reason || 'Needs re-qualification'}`
+                        : 'Escalated & transferred to Sales Management for deal qualification & closing.'}
+                    </div>
+                  </div>
+                </div>
+
+                {currentContact.qualification_status === 'pending_manager_approval' && onConfirmHandover && (
+                  <button
+                    type="button"
+                    onClick={() => onConfirmHandover(currentContact)}
+                    className="px-3.5 py-1.5 rounded-lg text-xs font-black uppercase bg-[#081428] hover:bg-[#C8A147] text-[#C8A147] hover:text-[#081428] border border-[#C8A147] transition-all cursor-pointer shadow-sm flex items-center gap-1.5 shrink-0"
+                    title="Review requirements and confirm deal creation"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Confirm Deal</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* 1. DEAL QUALIFICATION & OPPORTUNITY STATUS (Replacing old My Queue block) */}
             {activeOpp ? (
               <div className="p-4 bg-[#FAF8F5] border border-[#E8E4DC] rounded-lg space-y-3">
@@ -1285,6 +1355,32 @@ export default function ContactDrawer({
                     >
                       <Briefcase className="w-3.5 h-3.5 text-[#C8A147]" />
                       <span>Qualify Deal</span>
+                    </button>
+                  )}
+
+                  {currentContact.qualification_status === 'pending_manager_approval' && onConfirmHandover && (
+                    <button
+                      type="button"
+                      onClick={() => onConfirmHandover(currentContact)}
+                      className="py-2.5 px-4 bg-[#081428] hover:bg-[#C8A147] text-[#C8A147] hover:text-[#081428] font-bold text-xs rounded-lg flex items-center justify-center gap-1.5 transition-all shadow-md shrink-0 cursor-pointer border border-[#C8A147]"
+                      title="Review Tele Sales qualification & create Opportunity"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>⭐ Review & Confirm Deal</span>
+                    </button>
+                  )}
+
+                  {onQualify && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onQualify(currentContact);
+                      }}
+                      className="py-2.5 px-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1.5 transition-all shadow-xs shrink-0 cursor-pointer border border-amber-600"
+                      title="Qualify Lead & Handover to Sales Manager"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-white" />
+                      <span>⭐ Qualify & Handover</span>
                     </button>
                   )}
                 </div>

@@ -177,7 +177,6 @@ class RoleAndPermissionSeeder extends Seeder
                     'leads.view', 'leads.create', 'leads.edit',
                     'lead_pool.view',
                     'queue.view', 'queue.update_status', 'queue.calendar',
-                    'deals.view', 'deals.create',
                     'calls.make', 'calls.view_logs', 'calls.listen_recordings',
                     'whatsapp.view', 'whatsapp.send_messages', 'whatsapp.send_voice',
                 ],

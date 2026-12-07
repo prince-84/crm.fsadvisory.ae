@@ -7,6 +7,7 @@ use App\Models\Contact;
 use App\Models\Opportunity;
 use App\Models\BuyerQualification;
 use App\Models\Activity;
+use App\Models\User;
 use App\Services\LeadDistributionService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -134,6 +135,8 @@ class ContactController extends Controller
             });
         } elseif ($tab === 'duplicate') {
             $query->where('contacts.state', 'duplicate');
+        } elseif ($tab === 'qualified') {
+            $query->whereNotNull('contacts.qualified_by')->where('contacts.qualified_by', '!=', '');
         } elseif ($tab === 'opportunities' || $tab === 'opp_quickview') {
             $query->whereHas('opportunities');
         } elseif ($tab === 'all') {
@@ -288,12 +291,16 @@ class ContactController extends Controller
                     });
                 });
             } else {
-                $query->where(function($q) use ($targetOwner) {
-                    $q->where('contacts.assigned_to', $targetOwner)
-                      ->orWhereHas('opportunities', function($oppQ) use ($targetOwner) {
-                          $oppQ->where('current_owner_name', $targetOwner);
-                      });
-                });
+                if ($tab === 'qualified') {
+                    $query->where('contacts.qualified_by', $targetOwner);
+                } else {
+                    $query->where(function($q) use ($targetOwner) {
+                        $q->where('contacts.assigned_to', $targetOwner)
+                          ->orWhereHas('opportunities', function($oppQ) use ($targetOwner) {
+                              $oppQ->where('current_owner_name', $targetOwner);
+                          });
+                    });
+                }
             }
         }
 
@@ -901,6 +908,12 @@ class ContactController extends Controller
         $hasDateFilter = $request->filled('date_from') || $request->filled('date_to');
         $hasAdvisorFilter = $request->filled('assigned_owner') && $request->assigned_owner !== 'all';
 
+        $qualifiedCountQuery = Contact::whereNotNull('qualified_by')->where('qualified_by', '!=', '');
+        if ($targetOwner !== null && $targetOwner !== 'unassigned') {
+            $qualifiedCountQuery->where('qualified_by', $targetOwner);
+        }
+        $qualifiedCount = $qualifiedCountQuery->count();
+
         $tabCounts = [
             'all' => ($isLeadsDesk && !$hasDateFilter && !$hasAdvisorFilter)
                 ? (clone $baseCountQuery)->where(function ($q) {
@@ -914,6 +927,7 @@ class ContactController extends Controller
             'contacted' => $contactedCount,
             'overdue' => $overdueCount,
             'assigned' => $assignedCount,
+            'qualified' => $qualifiedCount,
             'duplicate' => (clone $baseCountQuery)->where('state', 'duplicate')->count(),
             'opportunities' => (clone $baseCountQuery)->whereHas('opportunities')->count(),
             'deleted' => $deletedCount,
@@ -1946,6 +1960,533 @@ class ContactController extends Controller
             'sla_status' => 'due_soon',
             'contact' => $contact,
             'opportunity' => $opp,
+        ]);
+    }
+
+    public function qualifyHandover(Request $request, $id)
+    {
+        $authUser = $request->user();
+        if (!$authUser) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        $contact = Contact::findOrFail($id);
+
+        $request->validate([
+            'sales_manager_name' => 'nullable|string|max:255',
+            'assign_to_sales_now' => 'nullable|boolean',
+            'lead_type' => 'nullable|string', // buyer_tenant, seller_landlord
+            'sub_type' => 'nullable|string', // buyer, tenant, seller, landlord
+            'purpose' => 'nullable|string',
+            'budget' => 'nullable|string',
+            'property_type' => 'nullable|string',
+            'preferred_locations' => 'nullable', // string or array
+            'bedrooms' => 'nullable|string',
+            'timeline' => 'nullable|string',
+            'payment_method' => 'nullable|string',
+            'preference' => 'nullable|string',
+            'qualification_notes' => 'nullable|string',
+            'additional_requirements' => 'nullable|string',
+        ]);
+
+        $assignNow = $request->boolean('assign_to_sales_now', true);
+        $managerName = trim($request->input('sales_manager_name', ''));
+        if ($assignNow && empty($managerName)) {
+            return response()->json(['error' => 'Please select a Sales Manager / Agent to assign.'], 422);
+        }
+
+        $leadType = $request->input('lead_type', 'buyer_tenant');
+        $subType = $request->input('sub_type', 'buyer');
+        $purpose = trim($request->input('purpose', 'Investment'));
+        $budgetRaw = trim($request->input('budget', ''));
+        $propertyType = trim($request->input('property_type', 'Villa'));
+        $bedrooms = trim($request->input('bedrooms', ''));
+        $timeline = trim($request->input('timeline', 'Within 3 months'));
+        $paymentMethod = trim($request->input('payment_method', 'Cash / Mortgage'));
+        $preference = trim($request->input('preference', 'Ready & Off-plan'));
+        $notes = trim($request->input('qualification_notes', '') ?: $request->input('additional_requirements', ''));
+
+        // Handle locations (could be array or comma-separated string)
+        $locations = $request->input('preferred_locations');
+        $locationStr = '';
+        if (is_array($locations)) {
+            $locationStr = implode(', ', array_filter(array_map('trim', $locations)));
+        } elseif (is_string($locations)) {
+            $locationStr = trim($locations);
+        }
+        if (empty($locationStr) && $request->filled('location')) {
+            $locationStr = trim($request->input('location'));
+        }
+
+        // Parse numerical budgets
+        $budgetMin = null;
+        $budgetMax = null;
+        if (!empty($budgetRaw)) {
+            // Check for range like "10,000,000 - 15,000,000" or "10M - 15M"
+            $cleanBud = str_replace([',', 'AED', 'aed'], '', $budgetRaw);
+            if (preg_match('/([0-9.]+)\s*(?:M|m)?\s*[-–]\s*([0-9.]+)\s*(?:M|m)?/', $cleanBud, $bm)) {
+                $v1 = (float)$bm[1];
+                $v2 = (float)$bm[2];
+                if ($v1 < 500 && (stripos($budgetRaw, 'M') !== false || $v1 < 100)) {
+                    $v1 *= 1000000;
+                    $v2 *= 1000000;
+                }
+                $budgetMin = (int)$v1;
+                $budgetMax = (int)$v2;
+            } elseif (preg_match('/([0-9.]+)\s*(?:M|m)?/', $cleanBud, $bm)) {
+                $v = (float)$bm[1];
+                if ($v < 500 && (stripos($budgetRaw, 'M') !== false || $v < 100)) {
+                    $v *= 1000000;
+                }
+                $budgetMin = (int)$v;
+                $budgetMax = (int)$v;
+            }
+        }
+
+        // Package all qualification details into structured pending payload
+        $qualificationData = [
+            'lead_type' => $leadType,
+            'sub_type' => $subType,
+            'purpose' => $purpose,
+            'budget_raw' => $budgetRaw,
+            'budget_min' => $budgetMin,
+            'budget_max' => $budgetMax,
+            'property_type' => $propertyType,
+            'locations' => $locationStr,
+            'bedrooms' => $bedrooms,
+            'timeline' => $timeline,
+            'payment_method' => $paymentMethod,
+            'preference' => $preference,
+            'notes' => $notes,
+            'sales_manager_name' => $managerName,
+            'tele_sales_agent_name' => $authUser->name ?: 'Tele Sales',
+            'submitted_at' => now()->toIso8601String(),
+        ];
+
+        // Target assignee: Sales Manager
+        $finalAssignee = $assignNow ? $managerName : ($contact->assigned_to ?: 'Unassigned');
+
+        // Update contact state & assignment for Manager Review (Opportunity is created upon Manager Confirmation)
+        if ($assignNow) {
+            $contact->assigned_to = $finalAssignee;
+            $contact->assigned_at = now();
+            $contact->state = 'assigned';
+        }
+        $contact->qualified_by = $authUser->name ?: 'Tele Sales';
+        $contact->qualified_at = now();
+        $contact->qualification_status = 'pending_manager_approval';
+        $contact->pending_qualification_data = $qualificationData;
+        $contact->rejection_reason = null;
+        $contact->last_activity_at = now();
+        $contact->sla_status = 'due_soon';
+        $contact->next_action = "Qualified Handover — Follow up with {$contact->name}";
+        $contact->next_action_due_at = now()->addHours(4);
+        $contact->save();
+
+        // Build qualification description matching CRM standard format
+        $details = [];
+        $leadTypeLabel = ($leadType === 'seller_landlord') ? 'Seller / Landlord' : 'Buyer / Tenant';
+        $subTypeLabel = ucfirst($subType);
+        $details[] = "Lead Type: {$leadTypeLabel} ({$subTypeLabel})";
+        if ($purpose) $details[] = "Purpose: {$purpose}";
+        if ($budgetRaw) $details[] = "Budget: AED {$budgetRaw}";
+        if ($propertyType) $details[] = "Property: {$propertyType}";
+        if ($locationStr) $details[] = "Locations: {$locationStr}";
+        if ($bedrooms) $details[] = "Bedrooms: {$bedrooms}";
+        if ($timeline) $details[] = "Timeline: {$timeline}";
+        if ($paymentMethod) $details[] = "Payment: {$paymentMethod}";
+        if ($preference) $details[] = "Preference: {$preference}";
+        if ($notes) $details[] = "Notes: {$notes}";
+        $specsText = implode(' | ', $details);
+
+        // Log formal audit activity
+        $agentName = $authUser->name ?: 'Telesales Agent';
+        Activity::create([
+            'contact_id' => $contact->id,
+            'opportunity_id' => null,
+            'user_name' => $agentName,
+            'type' => 'call',
+            'call_outcome' => 'Qualified',
+            'description' => "⭐ Lead Qualified by {$agentName} & Handed over to Sales Manager {$finalAssignee} for Review & Confirmation. [{$specsText}]",
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => "Lead {$contact->name} qualified and handed over to Sales Manager {$finalAssignee} for confirmation!",
+            'contact' => $contact->fresh(['activities', 'opportunities']),
+        ]);
+    }
+
+    /**
+     * Sales Manager confirms / re-qualifies the lead and creates the Opportunity.
+     */
+    public function confirmHandover(Request $request, $id)
+    {
+        $authUser = $request->user();
+        if (!$authUser) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        $contact = Contact::findOrFail($id);
+
+        $request->validate([
+            'assigned_agent_name' => 'nullable|string|max:255',
+            'stage' => 'nullable|string|max:100',
+            'budget_min' => 'nullable|numeric',
+            'budget_max' => 'nullable|numeric',
+            'lead_type' => 'nullable|string',
+            'sub_type' => 'nullable|string',
+            'property_type' => 'nullable|string',
+            'locations' => 'nullable',
+            'bedrooms' => 'nullable|string',
+            'timeline' => 'nullable|string',
+            'payment_method' => 'nullable|string',
+            'preference' => 'nullable|string',
+            'notes' => 'nullable|string',
+        ]);
+
+        $pending = $contact->pending_qualification_data ?: [];
+
+        $assignedAgent = trim($request->input('assigned_agent_name', '')) 
+            ?: ($contact->assigned_to ?: $authUser->name);
+
+        $leadType = $request->input('lead_type') ?: ($pending['lead_type'] ?? 'buyer_tenant');
+        $subType = $request->input('sub_type') ?: ($pending['sub_type'] ?? 'buyer');
+        $oppType = ($leadType === 'seller_landlord' || $subType === 'seller' || $subType === 'landlord') ? 'seller' : 'buyer';
+
+        $budgetMin = $request->input('budget_min') !== null ? (int)$request->input('budget_min') : ($pending['budget_min'] ?? null);
+        $budgetMax = $request->input('budget_max') !== null ? (int)$request->input('budget_max') : ($pending['budget_max'] ?? null);
+        $propertyType = $request->input('property_type') ?: ($pending['property_type'] ?? 'Apartment');
+
+        $locationStr = '';
+        $locations = $request->input('locations') ?: ($pending['locations'] ?? '');
+        if (is_array($locations)) {
+            $locationStr = implode(', ', array_filter(array_map('trim', $locations)));
+        } else {
+            $locationStr = trim((string)$locations);
+        }
+
+        $purpose = $request->input('purpose') ?: ($pending['purpose'] ?? 'Investment');
+        $bedrooms = $request->input('bedrooms') ?: ($pending['bedrooms'] ?? '');
+        $timeline = $request->input('timeline') ?: ($pending['timeline'] ?? 'Within 3 months');
+        $paymentMethod = $request->input('payment_method') ?: ($pending['payment_method'] ?? 'Cash / Mortgage');
+        $notes = $request->input('notes') ?: ($pending['notes'] ?? '');
+        $stage = $request->input('stage', 'qualified');
+
+        // Create or update Opportunity
+        $opp = Opportunity::where('contact_id', $contact->id)->latest()->first();
+        if ($opp) {
+            $opp->stage = $stage;
+            $opp->temperature = 'hot';
+            $opp->current_owner_name = $assignedAgent;
+            if ($budgetMin) $opp->budget_min = $budgetMin;
+            if ($budgetMax) $opp->budget_max = $budgetMax;
+            if ($notes) $opp->key_requirement = $notes;
+            $opp->save();
+        } else {
+            $opp = Opportunity::create([
+                'contact_id' => $contact->id,
+                'opportunity_type' => $oppType,
+                'stage' => $stage,
+                'temperature' => 'hot',
+                'current_owner_name' => $assignedAgent,
+                'originating_agent_name' => $contact->qualified_by ?: ($authUser->name ?: 'Tele Sales'),
+                'budget_min' => $budgetMin,
+                'budget_max' => $budgetMax,
+                'next_action' => "Confirmed Handover: Follow up on requirements with {$contact->name}",
+                'next_action_due_at' => now()->addHours(24),
+                'sla_status' => 'on_track',
+                'is_orphaned' => false,
+                'key_requirement' => $notes ?: "Looking for {$propertyType} in {$locationStr}",
+            ]);
+        }
+
+        // Buyer Qualification Record
+        if ($oppType === 'buyer') {
+            \App\Models\BuyerQualification::updateOrCreate(
+                ['opportunity_id' => $opp->id],
+                [
+                    'client_intent' => $purpose,
+                    'purchase_timeline' => $timeline,
+                    'cash_or_finance' => $paymentMethod,
+                    'community' => $locationStr,
+                    'property_type' => $propertyType,
+                    'bedrooms' => $bedrooms,
+                    'lead_score' => 90,
+                    'qualification_notes' => $notes,
+                ]
+            );
+        }
+
+        // Update Contact
+        $contact->assigned_to = $assignedAgent;
+        $contact->assigned_at = now();
+        $contact->qualification_status = 'approved';
+        $contact->rejection_reason = null;
+        $contact->last_activity_at = now();
+        $contact->sla_status = 'on_track';
+        $contact->next_action = "Confirmed Deal — Proceed with Opportunity #{$opp->id}";
+        $contact->next_action_due_at = now()->addHours(24);
+        $contact->save();
+
+        // Audit Log Activity
+        Activity::create([
+            'contact_id' => $contact->id,
+            'opportunity_id' => $opp->id,
+            'user_name' => $authUser->name ?: 'Sales Manager',
+            'type' => 'qualification',
+            'description' => "✅ Handover Approved & Deal Confirmed by {$authUser->name}. Opportunity #{$opp->id} created and assigned to {$assignedAgent}.",
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => "Handover successfully approved! Opportunity #{$opp->id} created and assigned to {$assignedAgent}.",
+            'contact' => $contact->fresh(['activities', 'opportunities']),
+            'opportunity' => $opp,
+        ]);
+    }
+
+    /**
+     * Sales Manager rejects / returns the handover back to Tele Sales.
+     */
+    public function rejectHandover(Request $request, $id)
+    {
+        $authUser = $request->user();
+        if (!$authUser) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        $contact = Contact::findOrFail($id);
+
+        $request->validate([
+            'rejection_reason' => 'required|string|max:1000',
+        ]);
+
+        $reason = trim($request->input('rejection_reason'));
+        $teleSalesAgent = $contact->qualified_by ?: 'Tele Sales';
+
+        // Reassign back to the Tele Sales agent
+        $contact->assigned_to = $teleSalesAgent;
+        $contact->assigned_at = now();
+        $contact->qualification_status = 'rejected';
+        $contact->rejection_reason = $reason;
+        $contact->last_activity_at = now();
+        $contact->next_action = "Handover Returned: {$reason} — Follow up again";
+        $contact->next_action_due_at = now()->addHours(2);
+        $contact->save();
+
+        Activity::create([
+            'contact_id' => $contact->id,
+            'opportunity_id' => null,
+            'user_name' => $authUser->name ?: 'Sales Manager',
+            'type' => 'note',
+            'description' => "❌ Handover Returned by {$authUser->name}. Reason: \"{$reason}\". Re-assigned back to {$teleSalesAgent}.",
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => "Handover returned back to {$teleSalesAgent}.",
+            'contact' => $contact->fresh(['activities', 'opportunities']),
+        ]);
+    }
+
+    /**
+     * Dedicated Follow-Ups Desk endpoint for Tele Sales Agents & Sales Managers/Admins.
+     * Lists pre-qualification callbacks, scheduled follow-ups, and overdue reminders.
+     */
+    public function followUps(Request $request)
+    {
+        $authUser = $request->user();
+        if (!$authUser) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        $now = Carbon::now();
+        $endOfDay = $now->copy()->endOfDay();
+
+        $roleLower = strtolower($authUser->role ?? '');
+        $deptLower = strtolower($authUser->department ?? '');
+        $isTelesales = str_contains($roleLower, 'tele') || str_contains($deptLower, 'tele');
+        $canViewAll = !$isTelesales && (
+            $authUser->is_super_user ||
+            in_array($roleLower, ['superadmin', 'admin', 'manager', 'sales manager', 'sales_manager']) ||
+            $authUser->hasPermission('leads.view_all')
+        );
+
+        $advisorParam = $request->query('advisor');
+
+        $query = Contact::with([
+            'activities' => fn($q) => $q->latest()->limit(10),
+            'opportunities' => fn($q) => $q->latest()->limit(1),
+        ])
+        ->whereNull('deleted_at')
+        ->where(function ($q) {
+            $q->whereNull('qualification_status')
+              ->orWhere('qualification_status', 'rejected');
+        })
+        ->where(function ($q) {
+            $q->whereNotNull('next_action_due_at')
+              ->orWhere('next_action', 'like', '%Follow%')
+              ->orWhere('next_action', 'like', '%Callback%')
+              ->orWhereHas('activities', function ($actQ) {
+                  $actQ->whereIn('call_outcome', ['Callback', 'Follow-up', 'Follow up', 'No Answer', 'Interested']);
+              });
+        });
+
+        if (!$canViewAll) {
+            $query->where('assigned_to', $authUser->name);
+        } elseif (!empty($advisorParam) && $advisorParam !== 'all') {
+            if ($advisorParam === 'unassigned') {
+                $query->where(function ($q) {
+                    $q->whereNull('assigned_to')->orWhere('assigned_to', '')->orWhere('assigned_to', 'Unassigned');
+                });
+            } else {
+                $query->where('assigned_to', $advisorParam);
+            }
+        }
+
+        if ($request->filled('search')) {
+            $s = trim($request->query('search'));
+            $query->where(function ($q) use ($s) {
+                $q->where('name', 'like', "%{$s}%")
+                  ->orWhere('phone', 'like', "%{$s}%")
+                  ->orWhere('email', 'like', "%{$s}%")
+                  ->orWhere('next_action', 'like', "%{$s}%");
+            });
+        }
+
+        $contacts = $query->get();
+
+        $terminalOutcomes = ['Not Interested', 'Wrong Number', 'Real Estate Agent', 'Qualified'];
+
+        $items = $contacts->map(function ($c) use ($now, $endOfDay, $terminalOutcomes) {
+            $latestCall = $c->activities->first(fn($a) => $a->type === 'call' || !empty($a->call_outcome));
+            $outcome = $latestCall?->call_outcome ?: $c->latest_call_outcome;
+
+            // Skip terminal outcomes unless explicitly scheduled for future follow-up
+            if ($outcome && in_array($outcome, $terminalOutcomes, true)) {
+                if (!$c->next_action_due_at || Carbon::parse($c->next_action_due_at)->isPast()) {
+                    return null;
+                }
+            }
+
+            $dueAt = $c->next_action_due_at ? Carbon::parse($c->next_action_due_at) : null;
+            $status = 'unscheduled';
+            if ($dueAt) {
+                if ($dueAt->lt($now)) {
+                    $status = 'overdue';
+                } elseif ($dueAt->lte($endOfDay)) {
+                    $status = 'today';
+                } else {
+                    $status = 'upcoming';
+                }
+            }
+
+            return [
+                'id' => $c->id,
+                'name' => $c->name,
+                'initials' => $c->initials,
+                'phone' => $c->phone,
+                'email' => $c->email,
+                'source' => $c->source,
+                'assigned_to' => $c->assigned_to ?: 'Unassigned',
+                'state' => $c->state,
+                'qualification_status' => $c->qualification_status,
+                'rejection_reason' => $c->rejection_reason,
+                'call_outcome' => $outcome,
+                'latest_call_notes' => $latestCall?->description ?: null,
+                'last_call_at' => $latestCall?->created_at ? Carbon::parse($latestCall->created_at)->toIso8601String() : null,
+                'next_action' => $c->next_action ?: ($outcome ? "{$outcome} Follow-up" : 'Follow-up Call'),
+                'next_action_due_at' => $dueAt ? $dueAt->toIso8601String() : null,
+                'follow_up_status' => $status,
+                'created_at' => $c->created_at ? $c->created_at->toIso8601String() : null,
+                'contact' => $c,
+            ];
+        })->filter()->values();
+
+        // Sort: overdue first, then today, then upcoming, then unscheduled
+        $statusOrder = ['overdue' => 0, 'today' => 1, 'upcoming' => 2, 'unscheduled' => 3];
+        $sorted = $items->sort(function ($a, $b) use ($statusOrder) {
+            $sa = $statusOrder[$a['follow_up_status']] ?? 9;
+            $sb = $statusOrder[$b['follow_up_status']] ?? 9;
+            if ($sa !== $sb) return $sa <=> $sb;
+            if ($a['next_action_due_at'] && $b['next_action_due_at']) {
+                return strcmp($a['next_action_due_at'], $b['next_action_due_at']);
+            }
+            return strcmp($b['created_at'] ?? '', $a['created_at'] ?? '');
+        })->values();
+
+        $counts = [
+            'all' => $sorted->count(),
+            'overdue' => $sorted->where('follow_up_status', 'overdue')->count(),
+            'today' => $sorted->where('follow_up_status', 'today')->count(),
+            'upcoming' => $sorted->where('follow_up_status', 'upcoming')->count(),
+            'unscheduled' => $sorted->where('follow_up_status', 'unscheduled')->count(),
+            'callbacks' => $sorted->filter(fn($i) => in_array($i['call_outcome'], ['Callback', 'Follow-up', 'Follow up']))->count(),
+        ];
+
+        $advisors = $canViewAll
+            ? User::where('is_active', true)->orderBy('name')->get(['id', 'name', 'role', 'department'])
+            : [];
+
+        return response()->json([
+            'follow_ups' => $sorted,
+            'counts' => $counts,
+            'can_filter_advisor' => $canViewAll,
+            'advisors' => $advisors,
+        ]);
+    }
+
+    /**
+     * Reschedule a follow-up to a specific date/time with optional notes.
+     */
+    public function rescheduleFollowUp(Request $request, $id)
+    {
+        $authUser = $request->user();
+        if (!$authUser) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        $validated = $request->validate([
+            'next_action_due_at' => 'required|date',
+            'next_action' => 'nullable|string|max:255',
+            'notes' => 'nullable|string|max:1000',
+        ]);
+
+        $contact = Contact::findOrFail($id);
+        $dueAt = Carbon::parse($validated['next_action_due_at']);
+        $nextAction = !empty($validated['next_action'])
+            ? trim($validated['next_action'])
+            : ($contact->next_action ?: 'Scheduled Follow-up Call');
+
+        $contact->next_action = $nextAction;
+        $contact->next_action_due_at = $dueAt;
+        $contact->sla_status = $dueAt->isPast() ? 'overdue' : ($dueAt->isToday() ? 'due_soon' : 'on_track');
+        $contact->last_activity_at = now();
+        $contact->save();
+
+        $opp = Opportunity::where('contact_id', $contact->id)->latest()->first();
+        if ($opp) {
+            $opp->next_action = $nextAction;
+            $opp->next_action_due_at = $dueAt;
+            $opp->sla_status = $contact->sla_status;
+            $opp->save();
+        }
+
+        $userName = $authUser->name ?: 'Agent';
+        $notesStr = !empty($validated['notes']) ? " — Note: {$validated['notes']}" : '';
+        Activity::create([
+            'contact_id' => $contact->id,
+            'opportunity_id' => $opp ? $opp->id : null,
+            'user_name' => $userName,
+            'type' => 'note',
+            'description' => "📅 Follow-up rescheduled by {$userName} for " . $dueAt->format('Y-m-d H:i') . " ({$nextAction}){$notesStr}",
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Follow-up rescheduled for ' . $dueAt->format('M d, Y h:i A'),
+            'contact' => $contact->fresh(['activities', 'opportunities']),
         ]);
     }
 }
